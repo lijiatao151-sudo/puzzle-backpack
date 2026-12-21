@@ -177,7 +177,8 @@ public class UpgradeScreen extends Screen {
         drawFit(g, reroll, rx + 32, ry + 7, rw - 36,
                 canReroll ? UiLayout.TEXT : 0xFF555555);
 
-        Component hint = Component.translatable("screen.puzzlebackpack.upgrade_hint");
+        Component hint = Component.translatable("screen.puzzlebackpack.upgrade_hint",
+                ClientSetup.KEY_UPGRADE.getTranslatedKeyMessage().getString());
         g.drawString(font, hint, width / 2 - font.width(hint) / 2, ry + 28, 0xFFAAAAAA, true);
     }
 
@@ -233,6 +234,16 @@ public class UpgradeScreen extends Screen {
             return true;
         }
         return super.mouseClicked(mx, my, button);
+    }
+
+    @Override
+    public boolean keyPressed(int key, int scan, int mods) {
+        // Hint says Esc/G: G defers the choice just like Esc.
+        if (ClientSetup.KEY_UPGRADE.matches(key, scan)) {
+            onClose();
+            return true;
+        }
+        return super.keyPressed(key, scan, mods);
     }
 
     @Override

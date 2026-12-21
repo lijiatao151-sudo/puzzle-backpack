@@ -40,6 +40,8 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
     private boolean dragging = false;
     /** Grab offset inside the held piece so it does not jump on pickup. */
     private int heldOffsetX = 0, heldOffsetY = 0;
+    /** init() also fires on window resize; sync only on first open. */
+    private boolean syncRequested = false;
 
     private void rotateHeld() {
         Piece p = data().byId(heldPieceId);
@@ -60,7 +62,10 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
     @Override
     protected void init() {
         super.init();
-        ModNetwork.sendAction(new ActionPacket(Action.REQUEST_SYNC));
+        if (!syncRequested) {
+            syncRequested = true;
+            ModNetwork.sendAction(new ActionPacket(Action.REQUEST_SYNC));
+        }
     }
 
     // ---------- rendering ----------
@@ -96,7 +101,8 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
         drawFit(g, Component.translatable("screen.puzzlebackpack.offhand"),
                 x + UiLayout.OFFHAND_X + 20, y + UiLayout.OFFHAND_Y,
                 UiLayout.LEFT_W - UiLayout.OFFHAND_X - 24, UiLayout.TEXT);
-        drawFit(g, Component.translatable("screen.puzzlebackpack.offhand_f"),
+        drawFit(g, Component.translatable("screen.puzzlebackpack.offhand_f",
+                        minecraft.options.keySwapOffhand.getTranslatedKeyMessage().getString()),
                 x + UiLayout.OFFHAND_X + 20, y + UiLayout.OFFHAND_Y + 10,
                 UiLayout.LEFT_W - UiLayout.OFFHAND_X - 24, UiLayout.TEXT);
 
@@ -118,11 +124,13 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
         drawGrid(g, x, y, d);
         drawRightPanel(g, x, y, d);
 
-        Component hint = Component.translatable("screen.puzzlebackpack.hint");
+        Component hint = Component.translatable("screen.puzzlebackpack.hint",
+                ClientSetup.KEY_ROTATE.getTranslatedKeyMessage().getString());
         drawFitCentered(g, hint, x + UiLayout.LEFT_W / 2, y + UiLayout.HINT_Y,
                 UiLayout.LEFT_W - 8, UiLayout.TEXT);
         if (d.pendingUpgrades > 0) {
-            Component pending = Component.translatable("screen.puzzlebackpack.pending", d.pendingUpgrades);
+            Component pending = Component.translatable("screen.puzzlebackpack.pending", d.pendingUpgrades,
+                        ClientSetup.KEY_UPGRADE.getTranslatedKeyMessage().getString());
             g.drawString(font, pending, x + UiLayout.LEFT_W / 2 - font.width(pending) / 2,
                     y + UiLayout.PENDING_Y, 0xFFB03A2E, false);
         }
@@ -268,7 +276,8 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
             }
         }
         // building slot [B]
-        g.drawString(font, Component.translatable("screen.puzzlebackpack.building"),
+        g.drawString(font, Component.translatable("screen.puzzlebackpack.building",
+                        ClientSetup.KEY_BUILDING.getTranslatedKeyMessage().getString()),
                 rx + 8, y + UiLayout.BUILDING_Y - 12, UiLayout.TEXT, false);
         int bx = x + UiLayout.BUILDING_X, by = y + UiLayout.BUILDING_Y;
         drawSlot(g, bx - 1, by - 1);
@@ -289,8 +298,10 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
         drawFit(g, Component.translatable("screen.puzzlebackpack.tray",
                         tray.size(), d.trayPuzzlePieces().size()),
                 rx + 8, y + UiLayout.TRAY_Y - 12, UiLayout.RIGHT_W - 32, UiLayout.TEXT);
-        g.drawString(font, (trayPage + 1) + "/" + pages,
-                rx + UiLayout.RIGHT_W - 24, y + UiLayout.TRAY_Y - 12, UiLayout.TEXT, false);
+        String pageText = (trayPage + 1) + "/" + pages;
+        g.drawString(font, pageText,
+                rx + UiLayout.RIGHT_W - 8 - font.width(pageText),
+                y + UiLayout.TRAY_Y - 12, UiLayout.TEXT, false);
         for (int i = 0; i < UiLayout.TRAY_PER_PAGE; i++) {
             int idx = trayPage * UiLayout.TRAY_PER_PAGE + i;
             int ex = x + UiLayout.TRAY_X;
@@ -564,7 +575,7 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
                     notice("screen.puzzlebackpack.hint_split_single");
             } else if (button == 1 && trayPiece.isTool()) {
                 ModNetwork.sendAction(new ActionPacket(Action.CYCLE_MODE, trayPiece.id, 0, 0, 0));
-            } else if (altOrShift && heldPieceId < 0) {
+            } else if (altOrShift && button == 0 && heldPieceId < 0) {
                 // Puzzle pieces only recycle on a full 54/54 board;
                 // intercept here instead of a silent server rejection.
                 if (trayPiece.kind == PieceKind.PUZZLE
@@ -608,7 +619,11 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
                 } else if (p != null) {
                     // Occupied: try swapping with the piece under the cursor.
                     Piece other = gridPieceAt(cell[0], cell[1]);
-                    if (other != null && other.id != heldPieceId) {
+                    if (other != null && other.id != heldPieceId && !p.inGrid) {
+                        // Tray pieces cannot swap (core swaps grid pieces
+                        // only); keep holding instead of silently dropping.
+                        notice("screen.puzzlebackpack.hint_swap_tray");
+                    } else if (other != null && other.id != heldPieceId) {
                         ModNetwork.sendAction(new ActionPacket(Action.SWAP_PIECES,
                                 heldPieceId, heldRotation, other.id, 0));
                         heldPieceId = -1;
@@ -621,11 +636,11 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
                 if (button == 1 && p.isTool()) {
                     // right-click tool: cycle auto/manual/disabled (never splits)
                     ModNetwork.sendAction(new ActionPacket(Action.CYCLE_MODE, p.id, 0, 0, 0));
-                } else if (p.kind == PieceKind.PUZZLE && (button == 1 || altOrShift)) {
+                } else if (p.kind == PieceKind.PUZZLE && (button == 1 || (altOrShift && button == 0))) {
                     notice(p.puzzleSize < 2
                             ? "screen.puzzlebackpack.hint_split_single"
                             : "screen.puzzlebackpack.hint_alt_puzzle");
-                } else if (altOrShift) {
+                } else if (altOrShift && button == 0) {
                     ModNetwork.sendAction(new ActionPacket(Action.PIECE_TO_TRAY, p.id, 0, 0, 0));
                 } else if (button == 0) {
                     heldPieceId = p.id;
@@ -710,7 +725,7 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
     @Override
     public boolean keyPressed(int key, int scan, int mods) {
         // Respect the player's own key bindings instead of hardcoding.
-        if (ClientSetup.KEY_ROTATE.matches(key, scan)) {
+        if (ClientSetup.KEY_ROTATE.matches(key, scan) && heldPieceId >= 0) {
             rotateHeld();
             return true;
         }
@@ -725,8 +740,16 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
         if (ClientSetup.KEY_UPGRADE.matches(key, scan) && data().pendingUpgrades > 0) {
             // Close the container properly first, or the server keeps
             // BackpackMenu open and E can never reopen the backpack.
-            if (minecraft.player != null) minecraft.player.closeContainer();
-            minecraft.setScreen(new UpgradeScreen());
+            if (minecraft != null) {
+                if (minecraft.player != null) minecraft.player.closeContainer();
+                minecraft.setScreen(new UpgradeScreen());
+            }
+            return true;
+        }
+        if (ClientSetup.KEY_BACKPACK.matches(key, scan)) {
+            // Rebound backpack key closes too (vanilla only closes on
+            // the vanilla inventory key).
+            onClose();
             return true;
         }
         return super.keyPressed(key, scan, mods);

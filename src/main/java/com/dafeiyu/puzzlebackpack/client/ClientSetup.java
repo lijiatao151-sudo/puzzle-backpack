@@ -106,7 +106,8 @@ public final class ClientSetup {
                         ItemStack stack = PieceItems.stackOf(d.buildingItemId, d.buildingCount, d.buildingTag);
                         g.renderItem(stack, 6, screenH - 24);
                         g.renderItemDecorations(mc.font, stack, 6, screenH - 24);
-                        g.drawString(mc.font, Component.translatable("hud.puzzlebackpack.building_short"),
+                        g.drawString(mc.font, Component.translatable("hud.puzzlebackpack.building_short",
+                                        KEY_BUILDING.getTranslatedKeyMessage().getString()),
                                 26, screenH - 19, 0xFFFFFFFF, true);
                     }
 
@@ -126,13 +127,14 @@ public final class ClientSetup {
         int headerH = d.pendingUpgrades > 0 ? 26 : 14;
         int h = headerH + Math.max(1, tools.size()) * 14
                 + (allTools.size() > tools.size() ? 12 : 0) + 14;
-        int x = screenW - w - 6, y = screenH - h - 6;
+        int x = Math.max(0, screenW - w - 6), y = screenH - h - 6;
         g.fill(x, y, x + w, y + h, 0xB0101010);
         g.fill(x, y, x + w, y + 1, 0xFF555555);
 
         int cy = y + 3;
         if (d.pendingUpgrades > 0) {
             g.drawString(mc.font, Component.translatable("hud.puzzlebackpack.pending_short",
+                    KEY_UPGRADE.getTranslatedKeyMessage().getString(),
                     d.pendingUpgrades), x + 6, cy, 0xFFFFD54F, true);
             cy += 12;
         }
@@ -172,7 +174,8 @@ public final class ClientSetup {
             }
             // durability %
             int durPct = tool.maxDurability > 0
-                    ? Math.round(100f * tool.durability / tool.maxDurability) : 0;
+                    ? Math.max(0, Math.min(100,
+                            Math.round(100f * tool.durability / tool.maxDurability))) : 0;
             int durColor = durPct <= 10 ? 0xFFFF5555
                     : durPct <= 25 ? 0xFFFFD54F : 0xFFCCCCCC;
             g.drawString(mc.font, durPct + "%", x + 82, cy + 2, durColor, true);
@@ -204,7 +207,8 @@ public final class ClientSetup {
                 ? Component.translatable("hud.puzzlebackpack.footer", d.trayPuzzleCells())
                 : Component.translatable(d.buildingMode
                         ? "hud.puzzlebackpack.footer_placing" : "hud.puzzlebackpack.footer_paused",
-                        d.trayPuzzleCells());
+                        d.trayPuzzleCells(),
+                        KEY_BUILDING.getTranslatedKeyMessage().getString());
         g.drawString(mc.font, footer, x + 6, cy + 2, 0xFFAAAAAA, true);
     }
 
@@ -247,6 +251,8 @@ public final class ClientSetup {
                 while (mc.options.keySwapOffhand.consumeClick()) {
                     ModNetwork.sendAction(new ActionPacket(Action.SWAP_OFFHAND));
                 }
+            } else {
+                drainSwapClicks(mc);
             }
             return;
         }
@@ -262,7 +268,8 @@ public final class ClientSetup {
                 pendingNoticeQueued = false;
                 if (pending > 0)
                     mc.player.displayClientMessage(Component.translatable(
-                            "hud.puzzlebackpack.pending_action", pending), true);
+                            "hud.puzzlebackpack.pending_action", pending,
+                            KEY_UPGRADE.getTranslatedKeyMessage().getString()), true);
             }
         }
         while (KEY_BACKPACK.consumeClick()) {
@@ -286,6 +293,11 @@ public final class ClientSetup {
                         turningOn ? "hud.puzzlebackpack.building_on" : "hud.puzzlebackpack.building_off"), true);
             }
         }
+    }
+
+    /** Discard F clicks queued while a screen handled F itself. */
+    private static void drainSwapClicks(Minecraft mc) {
+        while (mc.options.keySwapOffhand.consumeClick()) { /* discard */ }
     }
 
     /** Drop the mirrored state when leaving a world/server. */

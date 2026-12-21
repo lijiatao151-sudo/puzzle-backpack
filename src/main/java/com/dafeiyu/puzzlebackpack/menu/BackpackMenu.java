@@ -3,6 +3,7 @@ package com.dafeiyu.puzzlebackpack.menu;
 import com.dafeiyu.puzzlebackpack.PuzzleBackpackMod;
 import com.dafeiyu.puzzlebackpack.core.Core.BackpackData;
 import com.dafeiyu.puzzlebackpack.server.ServerActions;
+import com.dafeiyu.puzzlebackpack.util.PieceItems;
 import com.dafeiyu.puzzlebackpack.storage.PlayerData;
 import com.mojang.datafixers.util.Pair;
 import net.minecraft.resources.ResourceLocation;
@@ -89,6 +90,12 @@ public class BackpackMenu extends AbstractContainerMenu {
         if (slotId == SLOT_RESULT && clicker instanceof ServerPlayer sp
                 && !sp.level().isClientSide && !sp.isCreative()) {
             ItemStack result = resultSlots.getItem(0);
+            if (!result.isEmpty() && PieceItems.idOf(result).isEmpty()) {
+                // Unregistered (other-mod) result cannot route to the
+                // pouch; vanilla cursor take instead of deleting it.
+                super.clicked(slotId, button, clickType, clicker);
+                return;
+            }
             if (!result.isEmpty()) {
                 ServerActions.routeStack(sp, result.copy());
                 for (int i = 0; i < craftSlots.getContainerSize(); i++) {
@@ -96,7 +103,7 @@ public class BackpackMenu extends AbstractContainerMenu {
                     if (!in.isEmpty()) {
                         ItemStack remaining = in.getItem().getCraftingRemainingItem(in);
                         in.shrink(1);
-                        if (!remaining.isEmpty()) ServerActions.routeStack(sp, remaining);
+                        if (!remaining.isEmpty()) routeOrReturn(sp, remaining);
                     }
                 }
                 slotsChanged(craftSlots);
@@ -109,13 +116,16 @@ public class BackpackMenu extends AbstractContainerMenu {
 
     @Override
     public ItemStack quickMoveStack(Player p, int index) {
+        if (index < 0 || index >= slots.size()) return ItemStack.EMPTY;
         Slot slot = slots.get(index);
-        if (slot == null || !slot.hasItem()) return ItemStack.EMPTY;
+        if (!slot.hasItem()) return ItemStack.EMPTY;
         ItemStack stack = slot.getItem();
         if (p instanceof ServerPlayer sp && !p.level().isClientSide) {
-            int remainder = ServerActions.routeStack(sp, stack.copy());
-            if (remainder == 0) slot.set(ItemStack.EMPTY);
-            else stack.setCount(remainder);
+            if (PieceItems.idOf(stack).isEmpty()) return ItemStack.EMPTY;
+            ServerActions.routeStack(sp, stack.copy());
+            // routeStack drops any pouch overflow at the feet, so the
+            // slot always clears (keeping a remainder would duplicate).
+            slot.set(ItemStack.EMPTY);
             slot.setChanged();
             ServerActions.syncAndSave(sp);
         }
@@ -135,15 +145,25 @@ public class BackpackMenu extends AbstractContainerMenu {
             // Crafting leftovers go to the pouch, never the vanilla inventory.
             for (int i = 0; i < craftSlots.getContainerSize(); i++) {
                 ItemStack in = craftSlots.getItem(i);
-                if (!in.isEmpty()) ServerActions.routeStack(sp, in.copy());
+                if (!in.isEmpty()) routeOrReturn(sp, in.copy());
             }
             craftSlots.clearContent();
             ItemStack carried = getCarried();
             if (!carried.isEmpty()) {
-                ServerActions.routeStack(sp, carried.copy());
+                routeOrReturn(sp, carried.copy());
                 setCarried(ItemStack.EMPTY);
             }
             ServerActions.syncAndSave(sp);
+        }
+    }
+
+    /** Route to the pouch; unroutable stacks return to the inventory. */
+    private static void routeOrReturn(ServerPlayer sp, ItemStack stack) {
+        if (PieceItems.idOf(stack).isEmpty()) {
+            ItemStack copy = stack.copy();
+            if (!sp.getInventory().add(copy)) sp.drop(copy, false);
+        } else {
+            ServerActions.routeStack(sp, stack);
         }
     }
 

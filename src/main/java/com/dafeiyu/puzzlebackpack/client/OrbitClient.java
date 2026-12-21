@@ -175,11 +175,10 @@ public final class OrbitClient {
             }
         }
         if (drew) buffers.endBatch();
-        // Prune stale strikes occasionally.
-        if (STRIKES.size() > 64) {
-            long now = System.currentTimeMillis();
-            STRIKES.values().removeIf(s -> now - s.startMs > STRIKE_MS * 4);
-        }
+        // Prune expired strikes every frame (manual strikes and strikes
+        // of players who left are not removed by the orbit loop).
+        long now = System.currentTimeMillis();
+        STRIKES.values().removeIf(s -> now - s.startMs > STRIKE_MS);
     }
 
     /** Manual tools do not orbit, but their hit still lunges once. */
