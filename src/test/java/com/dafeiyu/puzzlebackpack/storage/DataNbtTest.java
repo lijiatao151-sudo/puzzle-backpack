@@ -324,4 +324,54 @@ class DataNbtTest {
         assertEquals(1000000000000L, d.totalBlocks);
         assertEquals(1000000000000L, d.totalEaten);
     }
+
+    @Test void syncPacketStaysUnderPayloadLimitAtWorstCase() throws Exception {
+        BackpackData d = BackpackData.createStarter(1);
+        d.pieces.clear();
+        String bigTag = "{x:\"" + "a".repeat(8180) + "\"}";
+        for (int i = 0; i < 512; i++) {
+            Piece p = new Piece(i + 1, PieceKind.SWORD);
+            p.itemId = "minecraft:" + "i".repeat(240);
+            p.tag = bigTag;
+            d.pieces.add(p);
+        }
+        CompoundTag sync = DataNbt.writeForSync(d);
+        java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
+        net.minecraft.nbt.NbtIo.write(sync, new java.io.DataOutputStream(bytes));
+        assertTrue(bytes.size() < 1_000_000,
+                "512 pieces x 8k tags must fit one payload, was " + bytes.size());
+        // The persisted save keeps the original strings untouched.
+        CompoundTag save = DataNbt.write(d);
+        assertEquals(bigTag, save.getList("Pieces", net.minecraft.nbt.Tag.TAG_COMPOUND)
+                .getCompound(0).getString("Tag"));
+    }
+
+    @Test void writeSurvivesNullPiecesCardsAndPouchSlots() {
+        BackpackData d = BackpackData.createStarter(1);
+        d.pieces.add(null);
+        d.pouch[0] = null;
+        d.issuedOffer = new java.util.ArrayList<>(
+                java.util.Arrays.asList(UpgradeCard.BLADE, null));
+        d.issuedOfferCount = d.offerCount;
+        CompoundTag t = assertDoesNotThrow(() -> DataNbt.write(d));
+        assertEquals(d.pieces.size() - 1,
+                t.getList("Pieces", net.minecraft.nbt.Tag.TAG_COMPOUND).size());
+        assertDoesNotThrow(() -> DataNbt.writeForSync(d));
+    }
+
+    @Test void readCapsHugeCardArrayAndItemIds() {
+        CompoundTag t = new CompoundTag();
+        t.putInt("Version", 3);
+        t.putBoolean("Initialized", true);
+        int[] huge = new int[1_000_000];
+        java.util.Arrays.fill(huge, 999);
+        huge[0] = UpgradeCard.BLADE.ordinal();
+        t.putIntArray("OfferCards", huge);
+        t.putString("BuildingItem", "minecraft:" + "x".repeat(1000));
+        t.putInt("BuildingCount", 5);
+        BackpackData d = assertDoesNotThrow(() -> DataNbt.read(t));
+        assertEquals(java.util.List.of(UpgradeCard.BLADE), d.issuedOffer);
+        assertEquals("", d.buildingItemId, "over-long item id is corrupt");
+        assertEquals(0, d.buildingCount);
+    }
 }

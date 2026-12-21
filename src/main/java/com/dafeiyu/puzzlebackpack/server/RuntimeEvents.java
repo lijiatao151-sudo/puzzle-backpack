@@ -302,30 +302,38 @@ public class RuntimeEvents {
 
     // ---------- strict tool division ----------
     /** Multi-tag blocks: use whichever division tool is actually ready. */
+    private static final PieceKind[] DIVISION_KINDS =
+            {PieceKind.AXE, PieceKind.PICKAXE, PieceKind.SHOVEL};
+    @SuppressWarnings("unchecked")
+    private static final net.minecraft.tags.TagKey<net.minecraft.world.level.block.Block>[]
+            DIVISION_TAGS = new net.minecraft.tags.TagKey[]{
+                    BlockTags.MINEABLE_WITH_AXE, BlockTags.MINEABLE_WITH_PICKAXE,
+                    BlockTags.MINEABLE_WITH_SHOVEL};
+
     private PieceKind requiredKind(BlockState state, BackpackData d) {
-        PieceKind[] kinds = {PieceKind.AXE, PieceKind.PICKAXE, PieceKind.SHOVEL};
-        net.minecraft.tags.TagKey<net.minecraft.world.level.block.Block>[] tags =
-                new net.minecraft.tags.TagKey[]{BlockTags.MINEABLE_WITH_AXE,
-                        BlockTags.MINEABLE_WITH_PICKAXE, BlockTags.MINEABLE_WITH_SHOVEL};
         PieceKind first = null;
-        for (int i = 0; i < kinds.length; i++) {
-            if (!state.is(tags[i])) continue;
-            if (first == null) first = kinds[i];
-            if (readyAutoToolKind(d, kinds[i]) || readyTool(d, kinds[i]) != null)
-                return kinds[i];
+        for (int i = 0; i < DIVISION_KINDS.length; i++) {
+            if (!state.is(DIVISION_TAGS[i])) continue;
+            if (first == null) first = DIVISION_KINDS[i];
+            if (readyAutoToolKind(d, DIVISION_KINDS[i])
+                    || readyTool(d, DIVISION_KINDS[i]) != null)
+                return DIVISION_KINDS[i];
         }
         return first;
     }
+    // Direct piece scans: gridPieces() allocates a list per call and
+    // these run on every break-speed / harvest check while mining.
     private boolean readyAutoToolKind(BackpackData d, PieceKind kind) {
-        for (Piece p : d.gridPieces())
-            if (p.kind == kind && p.mode == ToolMode.AUTO && !p.broken()
+        for (Piece p : d.pieces)
+            if (p.inGrid && p.kind == kind && p.mode == ToolMode.AUTO && !p.broken()
                     && p.cooldown <= 0) return true;
         return false;
     }
 
     private Piece readyTool(BackpackData d, PieceKind kind) {
         Piece best = null;
-        for (Piece p : d.gridPieces()) {
+        for (Piece p : d.pieces) {
+            if (!p.inGrid) continue;
             if (p.kind == kind && !p.broken() && p.cooldown <= 0 && p.mode != ToolMode.DISABLED) {
                 if (best == null || p.tier.ordinal() > best.tier.ordinal()) best = p;
             }
@@ -335,7 +343,8 @@ public class RuntimeEvents {
 
     private Piece anyTool(BackpackData d, PieceKind kind) {
         Piece best = null;
-        for (Piece p : d.gridPieces()) {
+        for (Piece p : d.pieces) {
+            if (!p.inGrid) continue;
             if (p.kind == kind && !p.broken() && p.mode != ToolMode.DISABLED) {
                 if (best == null || p.tier.ordinal() > best.tier.ordinal()) best = p;
             }
@@ -408,6 +417,10 @@ public class RuntimeEvents {
         lastBreak.removeIf(old -> old.dimension.equals(lb.dimension)
                 && nowTick - old.tick > 100);
         lastBreak.add(lb);
+        // Hard cap: onJoin scans this list for every item entity that
+        // spawns anywhere; stale entries from other dimensions must not
+        // let it grow (and slow that scan) without bound.
+        while (lastBreak.size() > 512) lastBreak.remove(0);
         if (tool != null) {
             spendDurability(d, tool);
             d.onToolTriggered(tool);
@@ -452,11 +465,13 @@ public class RuntimeEvents {
     /** Ready AUTO tool of a kind, rotating among equals; null if none. */
     private Piece readyAutoTool(ServerPlayer sp, BackpackData d, PieceKind kind) {
         List<Piece> ready = new ArrayList<>();
-        for (Piece p : d.gridPieces())
-            if (p.kind == kind && p.mode == ToolMode.AUTO && !p.broken()
+        for (Piece p : d.pieces)
+            if (p.inGrid && p.kind == kind && p.mode == ToolMode.AUTO && !p.broken()
                     && p.cooldown <= 0) ready.add(p);
         if (ready.isEmpty()) return null;
-        int bestTier = ready.stream().mapToInt(p -> p.tier.ordinal()).max().orElse(0);
+        int bt = 0;
+        for (Piece p : ready) bt = Math.max(bt, p.tier.ordinal());
+        final int bestTier = bt;
         ready.removeIf(p -> p.tier.ordinal() < bestTier);
         ready.sort(Comparator.comparingInt(p -> p.id));
         String key = sp.getUUID() + ":" + kind;
@@ -500,9 +515,13 @@ public class RuntimeEvents {
             }
             // AUTO tool exists but is cooling down: queue the click and
             // fly over as soon as it is ready (no re-click needed).
-            boolean hasAuto = d.gridPieces().stream().anyMatch(p -> p.kind == kind
-                    && p.mode == ToolMode.AUTO && !p.broken()
-                    && p.tier.harvestLevel() >= neededTier(state));
+            boolean hasAuto = false;
+            for (Piece p : d.pieces)
+                if (p.inGrid && p.kind == kind && p.mode == ToolMode.AUTO
+                        && !p.broken()
+                        && p.tier.harvestLevel() >= neededTier(state)) {
+                    hasAuto = true; break;
+                }
             if (hasAuto) {
                 pendingMine.put(sp.getUUID(), new PendingMine(pos, kind,
                         sp.level().getGameTime() + 100));
@@ -868,13 +887,20 @@ public class RuntimeEvents {
         BackpackData d = PlayerData.get(sp);
         boolean hasSword = false;
         Piece best = null;
-        for (Piece sword : d.gridPieces()) {
-            if (sword.kind != PieceKind.SWORD || sword.mode == ToolMode.DISABLED) continue;
+        int bestDamage = -1;
+        java.util.Map<Long, Piece> occ = null; // shared by all damage checks
+        for (Piece sword : d.pieces) {
+            if (!sword.inGrid || sword.kind != PieceKind.SWORD
+                    || sword.mode == ToolMode.DISABLED) continue;
             hasSword = true;
             if (!sword.broken() && sword.cooldown <= 0
-                    && sword.mode == ToolMode.MANUAL
-                    && (best == null || d.swordDamage(sword) > d.swordDamage(best)))
-                best = sword;
+                    && sword.mode == ToolMode.MANUAL) {
+                if (occ == null) occ = d.occupancyMap();
+                int dmg = d.swordDamage(sword, occ);
+                if (best == null || dmg > bestDamage) {
+                    best = sword; bestDamage = dmg;
+                }
+            }
         }
         if (best != null) {
             swordHit(sp, d, best, target);

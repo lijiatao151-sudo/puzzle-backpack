@@ -835,4 +835,55 @@ class CoreTest {
         assertEquals(Rarity.RARE, UpgradeCard.LOOP_SPEED_8.rarity);
         assertEquals(25, UpgradeCard.LOOP_SPEED_8.weight);
     }
+
+    @Test void corruptNumericExtremesDoNotOverflowOrHang() {
+        BackpackData d = BackpackData.createStarter(3);
+        Piece sword = d.pieces.get(0);
+        d.level = -100000;
+        assertEquals(0, d.addExperienceFromOrb(5), "no mega level loop");
+        assertEquals(1, d.level);
+        d.level = Integer.MAX_VALUE;
+        assertEquals(100010, d.xpForNextLevel(), "threshold clamps at level cap");
+        d.speedBonusPercent = -100;
+        assertTrue(d.effectiveCooldown(sword) < 1000,
+                "corrupt -100% speed must not divide by zero into MAX cooldown");
+        d.bladeBonus = Integer.MAX_VALUE;
+        assertTrue(d.swordDamage(sword) > 0, "blade overflow must not go negative");
+        d.vitality = Integer.MAX_VALUE;
+        assertEquals(60, d.maxHealth());
+        assertTrue(d.pouchCanFit("minecraft:stone", 64, Integer.MAX_VALUE),
+                "space sum must not overflow negative");
+        assertTrue(Core.orbitRadius(-1000000) >= 1.15);
+        assertTrue(Core.orbitHeight(-1000000) >= 1.05);
+        assertTrue(Core.orbitScale(8, -1000000) <= 0.7f);
+    }
+
+    @Test void allocPieceIdNeverWrapsNegative() {
+        BackpackData d = new BackpackData();
+        d.pieces.add(new Piece(Integer.MAX_VALUE, PieceKind.FOOD));
+        d.nextPieceId = Integer.MAX_VALUE;
+        int id = d.allocPieceId();
+        assertTrue(id > 0 && id != Integer.MAX_VALUE);
+        assertTrue(d.allocPieceId() > 0);
+    }
+
+    @Test void nullAndCorruptInputsAreSafe() {
+        BackpackData d = BackpackData.createStarter(3);
+        assertTrue(d.materialsFor(null).isEmpty());
+        assertTrue(d.neighbouringTools(null).isEmpty());
+        assertTrue(d.sideGears(null).isEmpty());
+        assertTrue(d.sideTools(null).isEmpty());
+        assertEquals(0, d.swordDamage(null));
+        assertEquals(20, d.effectiveCooldown(null));
+        assertFalse(d.useDurability(null, 50));
+        assertTrue(Core.rotatedCells(null, 1, 0).isEmpty());
+        assertFalse(d.chooseUpgrade(null));
+        Piece sword = d.pieces.get(0);
+        sword.mode = null;
+        assertTrue(d.cycleToolMode(sword.id));
+        assertEquals(ToolMode.AUTO, sword.mode);
+        PouchSlot slot = new PouchSlot();
+        slot.itemId = null; slot.count = 5;
+        assertTrue(slot.empty());
+    }
 }

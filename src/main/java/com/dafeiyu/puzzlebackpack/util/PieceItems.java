@@ -30,7 +30,37 @@ public final class PieceItems {
 
     public static ItemStack stackOf(String id, int count) {
         Item item = itemOf(id);
-        return item == Items.AIR ? ItemStack.EMPTY : new ItemStack(item, count);
+        return item == Items.AIR || count <= 0 ? ItemStack.EMPTY
+                : new ItemStack(item, count);
+    }
+
+    /**
+     * Parsed-SNBT cache. stackOf/iconStack run per frame (HUD, backpack
+     * screen, orbit fallback) and per tick (mining efficiency, sword
+     * enchantments); re-parsing the same tag string every call is pure
+     * waste. Bounded access-order map; callers always get a copy, so
+     * mutating a stack's tag can never poison the cache. Oversized tags
+     * are parsed but never cached (one huge string must not pin memory).
+     */
+    private static final int TAG_CACHE_MAX = 128;
+    private static final java.util.Map<String, CompoundTag> TAG_CACHE =
+            java.util.Collections.synchronizedMap(
+                    new java.util.LinkedHashMap<>(64, 0.75f, true) {
+                        @Override protected boolean removeEldestEntry(
+                                java.util.Map.Entry<String, CompoundTag> e) {
+                            return size() > TAG_CACHE_MAX;
+                        }
+                    });
+
+    private static CompoundTag parseTagCached(String tag) throws Exception {
+        if (tag.length() <= 8192) {
+            CompoundTag hit = TAG_CACHE.get(tag);
+            if (hit != null) return hit.copy();
+            CompoundTag parsed = TagParser.parseTag(tag);
+            TAG_CACHE.put(tag, parsed.copy());
+            return parsed;
+        }
+        return TagParser.parseTag(tag);
     }
 
     /** Serialized item NBT (enchantments, name, contents); "" when none. */
@@ -47,15 +77,18 @@ public final class PieceItems {
     public static ItemStack stackOf(String id, int count, String tag) {
         ItemStack stack = stackOf(id, count);
         if (!stack.isEmpty() && tag != null && !tag.isEmpty()) {
-            try { stack.setTag(TagParser.parseTag(tag)); }
-            catch (Exception e) { /* corrupt tag: keep plain stack */ }
+            try { stack.setTag(parseTagCached(tag)); }
+            catch (Exception | StackOverflowError e) {
+                /* corrupt / absurdly nested tag: keep plain stack */
+            }
         }
         return stack;
     }
 
     /** Enchantment level on a piece's stored item NBT (0 when absent). */
     public static int enchantLevel(Piece p, Enchantment enchantment) {
-        if (p == null || p.tag == null || p.tag.isEmpty()) return 0;
+        if (p == null || enchantment == null || p.tag == null || p.tag.isEmpty())
+            return 0;
         return EnchantmentHelper.getItemEnchantmentLevel(enchantment, iconStack(p));
     }
 
@@ -124,10 +157,12 @@ public final class PieceItems {
     }
 
     public static ItemStack iconStack(Piece p) {
+        if (p == null) return ItemStack.EMPTY;
         if (p.itemId != null && !p.itemId.isEmpty()) {
             ItemStack s = stackOf(p.itemId, 1, p.tag);
             if (!s.isEmpty()) return s;
         }
+        if (p.kind == null) return new ItemStack(Items.STONE); // corrupt piece
         Item item = switch (p.kind) {
             case SWORD -> Items.WOODEN_SWORD;
             case AXE -> Items.WOODEN_AXE;
@@ -138,7 +173,7 @@ public final class PieceItems {
             case MIRROR -> PuzzleBackpackMod.MIRROR_SHARD.get();
             case HOURGLASS -> PuzzleBackpackMod.HOURGLASS.get();
             case PUZZLE -> PuzzleBackpackMod.PUZZLE_PIECE.get();
-            case MATERIAL -> switch (p.material) {
+            case MATERIAL -> switch (p.material == null ? Material.NONE : p.material) {
                 case COAL -> Items.COAL;
                 case REDSTONE -> Items.REDSTONE;
                 case IRON -> Items.IRON_INGOT;

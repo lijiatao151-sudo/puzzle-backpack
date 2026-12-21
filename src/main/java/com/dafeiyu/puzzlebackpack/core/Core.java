@@ -135,12 +135,13 @@ public final class Core {
         return Math.max(0, Math.min(ORBIT_PER_RING, total - ring * ORBIT_PER_RING));
     }
     /** Ring radius in blocks; outer rings wider so tools never clump. */
-    public static double orbitRadius(int ring) { return 1.15 + ring * 0.5; }
+    public static double orbitRadius(int ring) { return 1.15 + Math.max(0, Math.min(1024, ring)) * 0.5; }
     /** Ring height above feet; outer rings fly higher. */
-    public static double orbitHeight(int ring) { return 1.05 + ring * 0.45; }
+    public static double orbitHeight(int ring) { return 1.05 + Math.max(0, Math.min(1024, ring)) * 0.45; }
     /** Item scale; shrinks a little when many tools orbit at once. */
     public static float orbitScale(int total, int ring) {
-        float s = 0.7f - Math.max(0, total - 12) * 0.012f - ring * 0.05f;
+        float s = 0.7f - Math.max(0, Math.min(4096, total) - 12) * 0.012f
+                - Math.max(0, Math.min(1024, ring)) * 0.05f;
         return Math.max(0.4f, s);
     }
 
@@ -156,6 +157,7 @@ public final class Core {
 
     /** Base (rotation 0) cell offsets for a piece kind. Puzzle size 1 or 2. */
     public static List<int[]> baseCells(PieceKind kind, int puzzleSize) {
+        if (kind == null) return List.of(); // corrupt piece: no shape, no crash
         return switch (kind) {
             case SWORD -> List.of(new int[]{0,0}, new int[]{0,1});
             case AXE -> List.of(new int[]{0,0}, new int[]{0,1}, new int[]{1,1});
@@ -231,7 +233,7 @@ public final class Core {
         public String tag = "";
         /** Tool mode name preserved through the pouch ("" = default). */
         public String mode = "";
-        public boolean empty() { return count <= 0 || itemId.isEmpty(); }
+        public boolean empty() { return count <= 0 || itemId == null || itemId.isEmpty(); }
         public void clear() { itemId = ""; count = 0; durability = -1; tag = ""; mode = ""; }
     }
 
@@ -344,7 +346,8 @@ public final class Core {
         }
 
         public int maxHealth() {
-            return Math.min(MAX_HEALTH_CAP, BASE_MAX_HEALTH + Math.max(0, vitality) * 2);
+            return Math.min(MAX_HEALTH_CAP,
+                    BASE_MAX_HEALTH + Math.max(0, Math.min(20, vitality)) * 2);
         }
         public boolean vitalityAtCap() { return maxHealth() >= MAX_HEALTH_CAP; }
 
@@ -394,7 +397,10 @@ public final class Core {
             return out;
         }
         public int trayPuzzleCells() {
-            return trayPuzzlePieces().stream().mapToInt(p -> p.puzzleSize).sum();
+            int n = 0;
+            for (Piece p : pieces)
+                if (!p.inGrid && p.kind == PieceKind.PUZZLE) n += p.puzzleSize;
+            return n;
         }
 
         /**
@@ -405,8 +411,13 @@ public final class Core {
          */
         public int allocPieceId() {
             if (nextPieceId < 1) nextPieceId = 1;
-            while (byId(nextPieceId) != null) nextPieceId++;
-            return nextPieceId++;
+            while (byId(nextPieceId) != null) {
+                nextPieceId++;
+                if (nextPieceId < 1) nextPieceId = 1; // wrapped past MAX: rescan low ids
+            }
+            int id = nextPieceId++;
+            if (nextPieceId < 1) nextPieceId = 1;
+            return id;
         }
 
         private Piece add(PieceKind kind, boolean inGrid, int x, int y, int rot) {
@@ -458,7 +469,9 @@ public final class Core {
         }
 
         public int occupiedCells() {
-            return gridPieces().stream().mapToInt(Piece::cellCount).sum();
+            int n = 0;
+            for (Piece p : pieces) if (p.inGrid) n += p.cellCount();
+            return n;
         }
 
         private Set<Long> occupiedExcept(int excludeId) {
@@ -561,7 +574,7 @@ public final class Core {
         public boolean cycleToolMode(int id) {
             Piece p = byId(id);
             if (p == null || !p.isTool()) return false;
-            p.mode = p.mode.next();
+            p.mode = p.mode == null ? ToolMode.AUTO : p.mode.next();
             return true;
         }
 
@@ -592,17 +605,21 @@ public final class Core {
                 }
             }
             Piece p = add(PieceKind.MATERIAL, false, -1, -1, 0);
-            p.material = material; p.itemId = itemId; p.count = Math.max(1, Math.min(999999, count));
+            p.material = material; p.itemId = itemId == null ? "" : itemId; p.count = Math.max(1, Math.min(999999, count));
             p.tag = wantTag;
             return p;
         }
 
         // ---------- XP: only absorbed XP orbs, 1:1, rising thresholds ----------
-        public int xpForNextLevel() { return 20 + 10 * (level - 1); } // supplement design
+        public int xpForNextLevel() { // supplement design
+            int lv = Math.max(1, Math.min(10000, level));
+            return 20 + 10 * (lv - 1);
+        }
 
         /** @return levels gained */
         public int addExperienceFromOrb(int orbValue) {
             if (orbValue <= 0) return 0;
+            level = Math.max(1, Math.min(10000, level)); // corrupt level: no mega-loop
             // Long math: a hacked/huge orb value must not overflow xp or
             // spin the level loop forever; level is capped far beyond play.
             long total = (long) xp + orbValue;
@@ -632,19 +649,25 @@ public final class Core {
                 // Cooldown floor is 4 ticks; beyond +300% loop speed is dead.
                 case LOOP_SPEED, LOOP_SPEED_8 -> speedBonusPercent < 300;
                 // Repair is a dead card when nothing is damaged.
-                case REPAIR -> pieces.stream().anyMatch(
-                        pc -> pc.isTool() && pc.durability < pc.maxDurability);
+                case REPAIR -> {
+                    boolean damaged = false;
+                    for (Piece pc : pieces)
+                        if (pc.isTool() && pc.durability < pc.maxDurability) { damaged = true; break; }
+                    yield damaged;
+                }
                 default -> true;
             };
         }
 
         public List<UpgradeCard> upgradeChoices() {
             if (issuedOffer != null && issuedOfferCount == offerCount
-                    && !issuedOffer.isEmpty())
+                    && !issuedOffer.isEmpty() && issuedOffer.size() <= 3
+                    && !issuedOffer.contains(null))
                 return new ArrayList<>(issuedOffer);
             List<UpgradeCard> pool = new ArrayList<>();
             for (UpgradeCard c : UpgradeCard.values()) if (cardAvailable(c)) pool.add(c);
-            if (rerollExcluded != null && pool.size() - rerollExcluded.size() >= 3)
+            if (rerollExcluded != null && rerollExcluded.size() <= UpgradeCard.values().length
+                    && pool.size() - rerollExcluded.size() >= 3)
                 pool.removeAll(rerollExcluded);
             rerollExcluded = null;
             Random rng = new Random(offerSeed * 31L + offerCount * 1000003L + level);
@@ -677,12 +700,12 @@ public final class Core {
 
         /** Track the pity counter for the offer being left behind. */
         private void noteOfferLeft(List<UpgradeCard> offer) {
-            if (offer.contains(UpgradeCard.BACKPACK)) choicesSinceExpansion = 0;
+            if (offer != null && offer.contains(UpgradeCard.BACKPACK)) choicesSinceExpansion = 0;
             else choicesSinceExpansion = Math.min(2, choicesSinceExpansion + 1);
         }
 
         public boolean chooseUpgrade(UpgradeCard card) {
-            if (pendingUpgrades <= 0) return false;
+            if (card == null || pendingUpgrades <= 0) return false;
             List<UpgradeCard> offer = upgradeChoices();
             if (!offer.contains(card)) return false;
             pendingUpgrades--;
@@ -746,9 +769,9 @@ public final class Core {
 
         // ---------- Pouch (real independent 6 slots) ----------
         public int pouchCount(String itemId) {
-            int n = 0;
+            long n = 0;
             for (PouchSlot s : pouch) if (!s.empty() && s.itemId.equals(itemId)) n += s.count;
-            return n;
+            return (int) Math.min(Integer.MAX_VALUE, n);
         }
 
         public boolean pouchCanFit(String itemId, int count, int maxStack) {
@@ -766,7 +789,7 @@ public final class Core {
         public boolean pouchCanFit(String itemId, int count, int maxStack, int durability, String tag) {
             if (itemId == null || itemId.isEmpty() || count <= 0 || maxStack <= 0) return false;
             String want = tag == null ? "" : tag;
-            int space = 0;
+            long space = 0; // maxStack can be Integer.MAX_VALUE in corrupt calls
             for (PouchSlot s : pouch) {
                 if (s.empty()) space += maxStack;
                 else if (s.itemId.equals(itemId) && s.durability == durability
@@ -842,7 +865,7 @@ public final class Core {
         public int buildingAdd(String itemId, int count, String tag, int maxStack) {
             if (itemId == null || itemId.isEmpty() || count <= 0) return Math.max(0, count);
             String want = tag == null ? "" : tag;
-            if (buildingCount > 0 && (!buildingItemId.equals(itemId)
+            if (buildingCount > 0 && (!(buildingItemId == null ? "" : buildingItemId).equals(itemId)
                     || !want.equals(buildingTag == null ? "" : buildingTag))) return count;
             int cap = Math.min(BUILDING_MAX, maxStack > 0 ? maxStack : BUILDING_MAX);
             int put = Math.min(count, Math.max(0, cap - buildingCount));
@@ -872,7 +895,8 @@ public final class Core {
         }
         public List<Material> materialsFor(Piece tool, Map<Long, Piece> occ) {
             List<Material> out = new ArrayList<>();
-            if (!tool.inGrid) return out;
+            if (tool == null || !tool.inGrid) return out;
+            if (occ == null) occ = occupancyMap();
             Set<Integer> seenDirect = new HashSet<>();
             Set<Integer> seenMirror = new HashSet<>();
             Set<Material> seenKinds = new HashSet<>();
@@ -905,7 +929,8 @@ public final class Core {
         }
         public List<Piece> neighbouringTools(Piece piece, Map<Long, Piece> occ) {
             List<Piece> out = new ArrayList<>();
-            if (!piece.inGrid) return out;
+            if (piece == null || !piece.inGrid) return out;
+            if (occ == null) occ = occupancyMap();
             Set<Integer> seen = new HashSet<>();
             int[][] dirs = {{-1,0},{1,0},{0,-1},{0,1}};
             for (int[] c : piece.cells()) {
@@ -920,10 +945,11 @@ public final class Core {
         }
 
         /** Gears touching a piece on its left/right only (video). */
-        public List<Piece> sideGears(Piece piece) {
+        public List<Piece> sideGears(Piece piece) { return sideGears(piece, occupancyMap()); }
+        public List<Piece> sideGears(Piece piece, Map<Long, Piece> occ) {
             List<Piece> out = new ArrayList<>();
-            if (!piece.inGrid) return out;
-            Map<Long, Piece> occ = occupancyMap();
+            if (piece == null || !piece.inGrid) return out;
+            if (occ == null) occ = occupancyMap();
             Set<Integer> seen = new HashSet<>();
             for (int[] c : piece.cells()) {
                 int cx = piece.x + c[0], cy = piece.y + c[1];
@@ -935,10 +961,11 @@ public final class Core {
             return out;
         }
         /** Tools touching a piece on its left/right only. */
-        public List<Piece> sideTools(Piece piece) {
+        public List<Piece> sideTools(Piece piece) { return sideTools(piece, occupancyMap()); }
+        public List<Piece> sideTools(Piece piece, Map<Long, Piece> occ) {
             List<Piece> out = new ArrayList<>();
-            if (!piece.inGrid) return out;
-            Map<Long, Piece> occ = occupancyMap();
+            if (piece == null || !piece.inGrid) return out;
+            if (occ == null) occ = occupancyMap();
             Set<Integer> seen = new HashSet<>();
             for (int[] c : piece.cells()) {
                 int cx = piece.x + c[0], cy = piece.y + c[1];
@@ -970,21 +997,27 @@ public final class Core {
             return effectiveCooldown(tool, occupancyMap());
         }
         public int effectiveCooldown(Piece tool, Map<Long, Piece> occ) {
+            if (tool == null || tool.tier == null) return 20;
             double cd = tool.tier.baseCooldown(tool.kind);
             cd *= (100 - cooldownReductionPercent(tool, occ)) / 100.0;
-            cd *= 100.0 / (100 + speedBonusPercent);     // loop speed +5/+8 stacks
+            // Clamp: a corrupt -100% would divide by zero (cooldown = MAX).
+            int speed = Math.max(0, Math.min(100000, speedBonusPercent));
+            cd *= 100.0 / (100 + speed);     // loop speed +5/+8 stacks
             return Math.max(4, (int) Math.ceil(cd));
         }
 
-        public int swordDamage(Piece sword) {
-            int dmg = sword.tier.swordDamage + bladeBonus;
-            for (Material m : materialsFor(sword)) {
+        public int swordDamage(Piece sword) { return swordDamage(sword, occupancyMap()); }
+        public int swordDamage(Piece sword, Map<Long, Piece> occ) {
+            if (sword == null || sword.tier == null) return 0;
+            long dmg = (long) sword.tier.swordDamage
+                    + Math.max(0, Math.min(100000, bladeBonus));
+            for (Material m : materialsFor(sword, occ)) {
                 if (m == Material.IRON) dmg += 2;
                 // Bone: supplement value. It must not grant XP, because
                 // XP only ever comes from absorbed XP orbs (hard rule).
                 else if (m == Material.BONE) dmg += 1;
             }
-            return dmg;
+            return (int) Math.min(Integer.MAX_VALUE, dmg);
         }
 
         /** Killing card heal per sword kill (supplement effect). */
@@ -1001,10 +1034,11 @@ public final class Core {
             // (same out-of-the-loop rule the hourglass applies).
             if (tool == null || !tool.isTool() || tool.mode == ToolMode.DISABLED
                     || tool.broken()) return;
-            tool.cooldown = effectiveCooldown(tool);
+            Map<Long, Piece> occ = occupancyMap(); // one map for the whole trigger
+            tool.cooldown = effectiveCooldown(tool, occ);
             Set<Integer> cut = new HashSet<>();
-            for (Piece gear : sideGears(tool))
-                for (Piece other : sideTools(gear)) cut.add(other.id);
+            for (Piece gear : sideGears(tool, occ))
+                for (Piece other : sideTools(gear, occ)) cut.add(other.id);
             for (Piece p : pieces)
                 if (p.id != tool.id && cut.contains(p.id)
                         && p.mode != ToolMode.DISABLED && !p.broken())
@@ -1030,8 +1064,9 @@ public final class Core {
 
         /** Durability use with FRUGAL card; rng in [0,100). @return true if consumed */
         public boolean useDurability(Piece tool, int rng) {
-            if (!tool.isTool() || tool.durability <= 0) return false;
-            if (Math.max(0, Math.min(99, rng)) < frugalPercent) return false;
+            if (tool == null || !tool.isTool() || tool.durability <= 0) return false;
+            if (Math.max(0, Math.min(99, rng))
+                    < Math.max(0, Math.min(100, frugalPercent))) return false;
             tool.durability--;
             return true;
         }

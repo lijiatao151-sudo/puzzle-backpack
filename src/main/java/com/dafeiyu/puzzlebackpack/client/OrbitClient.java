@@ -46,6 +46,7 @@ public final class OrbitClient {
         final BlockPos block;    // non-null: lunge at block
         final String itemId;     // manual tools do not orbit; render one-off
         final String tag;
+        ItemStack stack;         // built once, not re-parsed every frame
         Strike(int entityId, BlockPos block, String itemId, String tag) {
             this.startMs = System.currentTimeMillis();
             this.entityId = entityId; this.block = block;
@@ -57,7 +58,11 @@ public final class OrbitClient {
     private static final Map<UUID, List<OrbitEntry>> ORBITS = new HashMap<>();
     /** Players whose orbit list is known (incl. known-empty). */
     private static final java.util.Set<UUID> KNOWN = new java.util.HashSet<>();
-    private static final Map<String, Strike> STRIKES = new HashMap<>();
+    private record StrikeKey(UUID player, int pieceId) {}
+    private static final Map<StrikeKey, Strike> STRIKES = new HashMap<>();
+    private static final java.util.Set<UUID> PRESENT = new java.util.HashSet<>();
+    private static Object fallbackSource;
+    private static List<OrbitEntry> fallbackEntries;
 
     public static void update(UUID player, List<OrbitEntry> entries) {
         KNOWN.add(player);
@@ -67,13 +72,16 @@ public final class OrbitClient {
 
     public static void strike(UUID player, int pieceId, int entityId, BlockPos block,
                               String itemId, String tag) {
-        STRIKES.put(player + ":" + pieceId, new Strike(entityId, block, itemId, tag));
+        STRIKES.put(new StrikeKey(player, pieceId),
+                new Strike(entityId, block, itemId, tag));
     }
 
     public static void reset() {
         ORBITS.clear();
         KNOWN.clear();
         STRIKES.clear();
+        fallbackSource = null;
+        fallbackEntries = null;
     }
 
     private static List<OrbitEntry> entriesFor(Minecraft mc, Player player) {
@@ -81,11 +89,18 @@ public final class OrbitClient {
         if (entries != null) return entries;
         if (player == mc.player && !KNOWN.contains(player.getUUID())
                 && ClientData.get().initialized) {
-            // Fallback before the first orbit packet (e.g. just logged in).
-            List<OrbitEntry> local = new ArrayList<>();
-            for (Piece p : ClientData.get().orbitTools())
-                local.add(new OrbitEntry(p.id, p.itemId, p.broken(), p.tag));
-            return local;
+            // Fallback before the first orbit packet (e.g. just logged
+            // in). Cached by mirror identity: a sync replaces the whole
+            // ClientData object, local ticks only move cooldowns.
+            Object source = ClientData.get();
+            if (fallbackSource != source) {
+                List<OrbitEntry> local = new ArrayList<>();
+                for (Piece p : ClientData.get().orbitTools())
+                    local.add(new OrbitEntry(p.id, p.itemId, p.broken(), p.tag));
+                fallbackSource = source;
+                fallbackEntries = local;
+            }
+            return fallbackEntries;
         }
         return List.of();
     }
@@ -105,10 +120,10 @@ public final class OrbitClient {
         // Bound client state to players still in this level: entries
         // for players who left the dimension/server must not pile up
         // until logout (the server resends on start-tracking/respawn).
-        java.util.Set<UUID> present = new java.util.HashSet<>();
-        for (Player player : mc.level.players()) present.add(player.getUUID());
-        ORBITS.keySet().retainAll(present);
-        KNOWN.retainAll(present);
+        PRESENT.clear(); // reused: no per-frame set allocation
+        for (Player player : mc.level.players()) PRESENT.add(player.getUUID());
+        ORBITS.keySet().retainAll(PRESENT);
+        KNOWN.retainAll(PRESENT);
 
         for (Player player : mc.level.players()) {
             if (player.isSpectator() || player.isCreative() || !player.isAlive()) continue;
@@ -143,12 +158,13 @@ public final class OrbitClient {
                 float tilt = entry.broken ? 105.0f : 45.0f;
 
                 // Strike lunge: out to the target and back, eased.
-                Strike strike = STRIKES.get(player.getUUID() + ":" + entry.pieceId);
+                StrikeKey strikeKey = new StrikeKey(player.getUUID(), entry.pieceId);
+                Strike strike = STRIKES.get(strikeKey);
                 if (strike != null && !entry.broken) {
                     double t = (System.currentTimeMillis() - strike.startMs)
                             / (double) STRIKE_MS;
                     if (t >= 1.0) {
-                        STRIKES.remove(player.getUUID() + ":" + entry.pieceId);
+                        STRIKES.remove(strikeKey);
                     } else {
                         Vec3 target = strikeTarget(mc, strike, partial);
                         if (target != null) {
@@ -195,12 +211,9 @@ public final class OrbitClient {
                                                Vec3 cam, PoseStack pose,
                                                MultiBufferSource.BufferSource buffers) {
         boolean drew = false;
-        String prefix = player.getUUID() + ":";
-        for (Map.Entry<String, Strike> en : STRIKES.entrySet()) {
-            if (!en.getKey().startsWith(prefix)) continue;
-            int pieceId;
-            try { pieceId = Integer.parseInt(en.getKey().substring(prefix.length())); }
-            catch (NumberFormatException e) { continue; }
+        for (Map.Entry<StrikeKey, Strike> en : STRIKES.entrySet()) {
+            if (!en.getKey().player().equals(player.getUUID())) continue;
+            int pieceId = en.getKey().pieceId();
             boolean isOrbiting = false;
             for (OrbitEntry e : orbiting) if (e.pieceId == pieceId) { isOrbiting = true; break; }
             if (isOrbiting) continue; // orbit loop already animates it
@@ -217,8 +230,10 @@ public final class OrbitClient {
             double f = Math.sin(Math.PI * t);
             f = f * f * (3 - 2 * f);
             Vec3 pos = from.lerp(target, f * 0.92);
-            ItemStack stack = com.dafeiyu.puzzlebackpack.util.PieceItems
-                    .stackOf(strike.itemId, 1, strike.tag);
+            if (strike.stack == null)
+                strike.stack = com.dafeiyu.puzzlebackpack.util.PieceItems
+                        .stackOf(strike.itemId, 1, strike.tag);
+            ItemStack stack = strike.stack;
             if (stack.isEmpty()) continue;
             int light = LevelRenderer.getLightColor(mc.level, BlockPos.containing(pos));
             pose.pushPose();

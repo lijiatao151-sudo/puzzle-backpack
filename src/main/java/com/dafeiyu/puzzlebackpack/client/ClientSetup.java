@@ -119,7 +119,7 @@ public final class ClientSetup {
     private static void drawCooldownPanel(Minecraft mc, net.minecraft.client.gui.GuiGraphics g,
                                           BackpackData d, int screenW, int screenH) {
         List<Piece> allTools = new java.util.ArrayList<>();
-        for (Piece p : d.gridPieces()) if (p.isTool()) allTools.add(p);
+        for (Piece p : d.pieces) if (p.inGrid && p.isTool()) allTools.add(p);
         // Late game can hold 27 swords; cap rows so the panel stays on screen.
         int maxRows = Math.max(4, (screenH - 90) / 14);
         List<Piece> tools = allTools.size() > maxRows ? allTools.subList(0, maxRows) : allTools;
@@ -203,11 +203,12 @@ public final class ClientSetup {
         }
         // Count puzzle CELLS (a 2-cell piece is 2), and never claim
         // "B paused/placing" while the building slot is empty.
+        int trayCells = d.trayPuzzleCells(); // once per frame, not per branch
         Component footer = d.buildingCount <= 0
-                ? Component.translatable("hud.puzzlebackpack.footer", d.trayPuzzleCells())
+                ? Component.translatable("hud.puzzlebackpack.footer", trayCells)
                 : Component.translatable(d.buildingMode
                         ? "hud.puzzlebackpack.footer_placing" : "hud.puzzlebackpack.footer_paused",
-                        d.trayPuzzleCells(),
+                        trayCells,
                         KEY_BUILDING.getTranslatedKeyMessage().getString());
         g.drawString(mc.font, footer, x + 6, cy + 2, 0xFFAAAAAA, true);
     }

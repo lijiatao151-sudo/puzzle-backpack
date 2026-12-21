@@ -64,9 +64,10 @@ public final class ServerActions {
 
     public static int routeStack(ServerPlayer player, ItemStack stack) {
         if (stack.isEmpty()) return 0;
-        if (PieceItems.idOf(stack).isEmpty()) return stack.getCount(); // unroutable: stays
+        String id = PieceItems.idOf(stack);
+        if (id.isEmpty()) return stack.getCount(); // unroutable: stays
         BackpackData d = PlayerData.get(player);
-        int remainder = d.pouchAdd(PieceItems.idOf(stack), stack.getCount(),
+        int remainder = d.pouchAdd(id, stack.getCount(),
                 stack.getMaxStackSize(), remainingDurability(stack), PieceItems.tagOf(stack));
         // Overflow always drops at the feet, creative included: callers
         // clear the source slot, so suppressing the drop deletes items.
@@ -81,9 +82,10 @@ public final class ServerActions {
     /** Route without dropping overflow (pickup / world drops stay in world). */
     public static int routeStackNoDrop(ServerPlayer player, ItemStack stack) {
         if (stack.isEmpty()) return 0;
-        if (PieceItems.idOf(stack).isEmpty()) return stack.getCount(); // stays on ground
+        String id = PieceItems.idOf(stack);
+        if (id.isEmpty()) return stack.getCount(); // stays on ground
         BackpackData d = PlayerData.get(player);
-        return d.pouchAdd(PieceItems.idOf(stack), stack.getCount(),
+        return d.pouchAdd(id, stack.getCount(),
                 stack.getMaxStackSize(), remainingDurability(stack), PieceItems.tagOf(stack));
     }
 

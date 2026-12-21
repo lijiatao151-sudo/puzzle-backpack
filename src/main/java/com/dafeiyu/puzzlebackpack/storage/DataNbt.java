@@ -42,6 +42,12 @@ public final class DataNbt {
         return tag;
     }
 
+    /** A real item id is far below 256 chars; longer is corrupt and
+     *  would bloat every sync/save and registry parse. */
+    private static String capItemId(String id) {
+        return id == null || id.length() > SYNC_ITEM_MAX_LENGTH ? "" : id;
+    }
+
     /** Item max stack via the registry; 64 when unavailable (tests/corrupt id). */
     private static int maxStackOf(String itemId) {
         try {
@@ -54,7 +60,11 @@ public final class DataNbt {
     private static List<UpgradeCard> readCards(CompoundTag t, String key) {
         List<UpgradeCard> cards = new ArrayList<>();
         if (!t.contains(key)) return cards;
-        for (int ord : t.getIntArray(key)) {
+        int[] raw = t.getIntArray(key);
+        // Corrupt saves can carry millions of ordinals; only the first
+        // few can ever matter (max 3 distinct valid cards).
+        for (int i = 0; i < Math.min(raw.length, 256); i++) {
+            int ord = raw[i];
             if (ord >= 0 && ord < UpgradeCard.values().length
                     && !cards.contains(UpgradeCard.values()[ord])
                     && cards.size() < 3)
@@ -87,7 +97,8 @@ public final class DataNbt {
         t.putInt("OfferCount", d.offerCount);
         t.putInt("Pity", d.choicesSinceExpansion);
         if (d.issuedOffer != null && d.issuedOfferCount == d.offerCount) {
-            int[] cards = d.issuedOffer.stream().mapToInt(Enum::ordinal).toArray();
+            int[] cards = d.issuedOffer.stream().filter(java.util.Objects::nonNull)
+                    .mapToInt(Enum::ordinal).toArray();
             t.putIntArray("OfferCards", cards);
         }
         // Persist the reroll exclusion too: if the save/sync happens
@@ -95,7 +106,8 @@ public final class DataNbt {
         // come straight back after relog. Old saves lack the key and
         // read back as no exclusion.
         if (d.rerollExcluded != null && !d.rerollExcluded.isEmpty()) {
-            int[] cards = d.rerollExcluded.stream().mapToInt(Enum::ordinal).toArray();
+            int[] cards = d.rerollExcluded.stream().filter(java.util.Objects::nonNull)
+                    .mapToInt(Enum::ordinal).toArray();
             t.putIntArray("RerollExcluded", cards);
         }
         t.putLong("TickCounter", d.tickCounter);
@@ -108,6 +120,7 @@ public final class DataNbt {
 
         ListTag pieces = new ListTag();
         for (Piece p : d.pieces) {
+            if (p == null) continue; // corrupt in-memory state must not kill saving
             CompoundTag pt = new CompoundTag();
             pt.putInt("Id", p.id);
             pt.putString("Kind", p.kind == null ? "" : p.kind.name());
@@ -130,6 +143,7 @@ public final class DataNbt {
 
         ListTag pouch = new ListTag();
         for (PouchSlot s : d.pouch) {
+            if (s == null) { pouch.add(new CompoundTag()); continue; }
             CompoundTag st = new CompoundTag();
             st.putString("Item", s.itemId == null ? "" : s.itemId);
             st.putInt("Count", s.count);
@@ -156,11 +170,19 @@ public final class DataNbt {
      * The offer seed never ships: with it a client could predict
      * future upgrade offers / rerolls.
      */
+    /**
+     * Global budget for all strings in one sync packet (approx UTF-8
+     * bytes). Per-string caps alone do not bound the packet: 512 pieces
+     * x 8192-char tags serialize to ~4.4MB, far past the ~1MiB custom
+     * payload limit, and the client would disconnect on every sync.
+     * Strings past the budget degrade to "" in the client mirror only
+     * (enchant glint / icon lost); the persisted save keeps originals.
+     */
+    public static final int SYNC_STRING_BUDGET = 650_000;
+
     public static CompoundTag writeForSync(BackpackData d) {
         CompoundTag t = write(d);
         t.remove("OfferSeed");
-        degradeSyncString(t, "BuildingItem", SYNC_ITEM_MAX_LENGTH);
-        degradeSyncString(t, "BuildingTag", SYNC_TAG_MAX_LENGTH);
         for (String key : new String[] {"OfferCards", "RerollExcluded"}) {
             int[] cards = t.getIntArray(key);
             if (cards.length > 3)
@@ -168,21 +190,42 @@ public final class DataNbt {
         }
         trimSyncList(t, "Pieces", 512);
         trimSyncList(t, "Pouch", Core.POUCH_SLOTS);
+        long[] budget = { SYNC_STRING_BUDGET };
+        degradeSyncString(t, "BuildingItem", SYNC_ITEM_MAX_LENGTH, budget);
+        degradeSyncString(t, "BuildingTag", SYNC_TAG_MAX_LENGTH, budget);
+        for (String key : new String[] {"Pieces", "Pouch"}) {
+            ListTag list = t.getList(key, Tag.TAG_COMPOUND);
+            for (int i = 0; i < list.size(); i++) {
+                CompoundTag entry = list.getCompound(i);
+                degradeSyncString(entry, "Item", SYNC_ITEM_MAX_LENGTH, budget);
+                degradeSyncString(entry, "Tag", SYNC_TAG_MAX_LENGTH, budget);
+            }
+        }
         return t;
     }
 
-    private static void degradeSyncString(CompoundTag t, String key, int max) {
-        if (t.getString(key).length() > max) t.putString(key, "");
+    /** Approx UTF-8 byte length (NBT strings are modified UTF-8). */
+    private static long utfBytes(String s) {
+        long n = 0;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            n += c < 0x80 ? 1 : c < 0x800 ? 2 : 3;
+        }
+        return n;
+    }
+
+    private static void degradeSyncString(CompoundTag t, String key, int max,
+                                          long[] budget) {
+        String v = t.getString(key);
+        if (v.length() > max) { t.putString(key, ""); return; }
+        long bytes = utfBytes(v);
+        if (bytes > budget[0]) { t.putString(key, ""); return; }
+        budget[0] -= bytes;
     }
 
     private static void trimSyncList(CompoundTag t, String key, int max) {
         ListTag list = t.getList(key, Tag.TAG_COMPOUND);
         while (list.size() > max) list.remove(list.size() - 1);
-        for (int i = 0; i < list.size(); i++) {
-            CompoundTag entry = list.getCompound(i);
-            degradeSyncString(entry, "Item", SYNC_ITEM_MAX_LENGTH);
-            degradeSyncString(entry, "Tag", SYNC_TAG_MAX_LENGTH);
-        }
     }
 
     public static BackpackData read(CompoundTag t) {
@@ -257,7 +300,7 @@ public final class DataNbt {
         // Only an hourglass phase (% period): cap so tick++ can never
         // overflow into negative and stall the refresh forever.
         d.tickCounter = Math.max(0, Math.min(1000000000000L, t.getLong("TickCounter")));
-        d.buildingItemId = t.getString("BuildingItem");
+        d.buildingItemId = capItemId(t.getString("BuildingItem"));
         // Cap by the item's own max stack too (e.g. 16-stack blocks),
         // not just the slot size, matching Core.buildingAdd.
         int buildingCap = Math.min(Core.BUILDING_MAX, maxStackOf(d.buildingItemId));
@@ -285,14 +328,17 @@ public final class DataNbt {
         if (pieces.size() > 512)
             System.err.println("[puzzlebackpack] Pieces list has " + pieces.size()
                     + " entries, dropping " + (pieces.size() - 512) + " past the 512 cap");
+        java.util.Set<Integer> seenIds = new java.util.HashSet<>();
         for (int i = 0; i < Math.min(pieces.size(), 512); i++) {
             CompoundTag pt = pieces.getCompound(i);
             Piece p = new Piece();
             p.id = pt.getInt("Id");
             try { p.kind = PieceKind.valueOf(pt.getString("Kind")); }
             catch (Exception e) {
+                String kind = pt.getString("Kind");
                 System.err.println("[puzzlebackpack] dropping piece #" + i
-                        + " with unknown Kind '" + pt.getString("Kind") + "'");
+                        + " with unknown Kind '"
+                        + kind.substring(0, Math.min(64, kind.length())) + "'");
                 continue;
             }
             try { p.tier = ToolTier.valueOf(pt.getString("Tier")); } catch (Exception e) { p.tier = ToolTier.WOOD; }
@@ -313,7 +359,7 @@ public final class DataNbt {
                     pt.contains("Nutrition") ? pt.getInt("Nutrition") : 5));
             float sat = pt.contains("Saturation") ? pt.getFloat("Saturation") : 6.0f;
             p.saturation = Float.isFinite(sat) ? Math.max(0f, Math.min(100f, sat)) : 6.0f;
-            p.itemId = pt.getString("Item");
+            p.itemId = capItemId(pt.getString("Item"));
             // Card/starter pieces from older saves have no source item,
             // which made Alt back-to-pouch refuse them forever. Fill
             // the canonical item for the mod's own piece kinds (a
@@ -332,7 +378,8 @@ public final class DataNbt {
             // Duplicate / out-of-range ids (corrupt saves) get fresh ids
             // so byId stays unambiguous and nextPieceId can never
             // overflow past Integer.MAX_VALUE into negative ids.
-            if (p.id <= 0 || p.id > 1000000 || d.byId(p.id) != null) p.id = d.nextPieceId;
+            if (p.id <= 0 || p.id > 1000000 || seenIds.contains(p.id)) p.id = d.nextPieceId;
+            seenIds.add(p.id);
             // Pieces that no longer fit after migration go back to the tray.
             if (p.inGrid && !d.canPlace(p, p.x, p.y, p.rotation)) { p.inGrid = false; p.x = -1; p.y = -1; }
             d.pieces.add(p);
@@ -342,7 +389,7 @@ public final class DataNbt {
         ListTag pouch = t.getList("Pouch", Tag.TAG_COMPOUND);
         for (int i = 0; i < Math.min(pouch.size(), Core.POUCH_SLOTS); i++) {
             CompoundTag st = pouch.getCompound(i);
-            d.pouch[i].itemId = st.getString("Item");
+            d.pouch[i].itemId = capItemId(st.getString("Item"));
             d.pouch[i].count = Math.max(0, Math.min(
                     maxStackOf(d.pouch[i].itemId), st.getInt("Count")));
             int dur = st.contains("Dur") ? st.getInt("Dur") : -1;

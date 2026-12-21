@@ -295,8 +295,10 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
         List<Piece> tray = d.trayPieces();
         int pages = Math.max(1, (tray.size() + UiLayout.TRAY_PER_PAGE - 1) / UiLayout.TRAY_PER_PAGE);
         trayPage = Math.max(0, Math.min(pages - 1, trayPage));
+        int trayPuzzle = 0;
+        for (Piece tp : tray) if (tp.kind == PieceKind.PUZZLE) trayPuzzle++;
         drawFit(g, Component.translatable("screen.puzzlebackpack.tray",
-                        tray.size(), d.trayPuzzlePieces().size()),
+                        tray.size(), trayPuzzle),
                 rx + 8, y + UiLayout.TRAY_Y - 12, UiLayout.RIGHT_W - 32, UiLayout.TEXT);
         String pageText = (trayPage + 1) + "/" + pages;
         g.drawString(font, pageText,
