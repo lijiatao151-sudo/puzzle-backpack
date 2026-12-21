@@ -1746,4 +1746,65 @@ class CoreTest {
         food.itemId = "minecraft:bread";
         assertEquals(sig, d.orbitSignature(), "non-tools never enter the signature");
     }
+
+    // ---- 自迭代第6批: food / durability / materials / containers ----
+    @Test void autoEatDueAndPieceAllowed() {
+        assertTrue(Core.autoEatDue(0));
+        assertTrue(Core.autoEatDue(14), "threshold is inclusive");
+        assertFalse(Core.autoEatDue(15));
+        assertFalse(Core.autoEatDue(20));
+        assertTrue(Core.autoEatPieceAllowed("minecraft:bread", false, false));
+        assertTrue(Core.autoEatPieceAllowed("minecraft:bread", false, true),
+                "plain food still eats with a chest open");
+        assertFalse(Core.autoEatPieceAllowed("minecraft:bread", true, false),
+                "never while using another item (bow/shield/milk)");
+        assertTrue(Core.autoEatPieceAllowed("minecraft:chorus_fruit", false, false));
+        assertFalse(Core.autoEatPieceAllowed("minecraft:chorus_fruit", false, true),
+                "chorus teleport must not close a vanilla container");
+        assertFalse(Core.autoEatPieceAllowed(null, true, false));
+    }
+
+    @Test void autoEatLiveFoodPropertiesWinOverStored() {
+        // Legacy piece stored bread defaults (5 / gain 6.0) but is steak.
+        assertEquals(8, Core.autoEatNutrition(5, 8, true));
+        assertEquals(0.8f, Core.autoEatSaturationModifier(6.0f, 5, 0.8f, true), 1e-6);
+        // Item gone from the game: stored values are the fallback.
+        assertEquals(5, Core.autoEatNutrition(5, 8, false));
+        assertEquals(0.6f, Core.autoEatSaturationModifier(6.0f, 5, 0.8f, false), 1e-6,
+                "stored gain divides back to the modifier");
+        assertEquals(0, Core.autoEatNutrition(5, 0, true),
+                "live zero-nutrition food is not upgraded to stored bread");
+    }
+
+    @Test void tagUnbreakableTopLevelOnly() {
+        assertTrue(Core.tagUnbreakable("{Unbreakable:1b}"));
+        assertTrue(Core.tagUnbreakable("{display:{Name:'x'},Unbreakable:1b,Enchantments:[]}"));
+        assertTrue(Core.tagUnbreakable("{Unbreakable:true}"));
+        assertFalse(Core.tagUnbreakable("{Unbreakable:0b}"));
+        assertFalse(Core.tagUnbreakable("{BlockEntityTag:{Items:[{tag:{Unbreakable:1b}}]}}"),
+                "nested contents do not make the carrier unbreakable");
+        assertFalse(Core.tagUnbreakable("{display:{Name:'Unbreakable:1b'}}"),
+                "a rename is not the flag");
+        assertFalse(Core.tagUnbreakable(""));
+        assertFalse(Core.tagUnbreakable(null));
+    }
+
+    @Test void brokenSwordDoesNotBlockFist() {
+        assertTrue(Core.swordBlocksFist(ToolMode.AUTO, false));
+        assertTrue(Core.swordBlocksFist(ToolMode.MANUAL, false));
+        assertFalse(Core.swordBlocksFist(ToolMode.AUTO, true),
+                "broken sword can never swing: fists work again");
+        assertFalse(Core.swordBlocksFist(ToolMode.MANUAL, true));
+        assertFalse(Core.swordBlocksFist(ToolMode.DISABLED, false));
+        assertFalse(Core.swordBlocksFist(ToolMode.DISABLED, true));
+    }
+
+    @Test void displayDamageForPouchStacks() {
+        assertEquals(0, Core.displayDamage(250, -1), "full / not damageable");
+        assertEquals(0, Core.displayDamage(250, 250));
+        assertEquals(213, Core.displayDamage(250, 37));
+        assertEquals(250, Core.displayDamage(250, 0), "broken renders fully worn");
+        assertEquals(0, Core.displayDamage(250, 999), "over-full clamps, never negative");
+        assertEquals(0, Core.displayDamage(0, 0));
+    }
 }

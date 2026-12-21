@@ -111,6 +111,7 @@
   "screen.puzzlebackpack.upgrade_title": "背包升级 Lv.%s→%s",
   "tooltip.puzzlebackpack.cooldown": "有效冷却 %s 秒",
   "tooltip.puzzlebackpack.food": "食物：在网格里饥饿值≤14时自动吃（不挑食，含紫颂果，吃后传送）",
+  "tooltip.puzzlebackpack.food_values": "饥饿 +%s，饱和 +%s",
   "tooltip.puzzlebackpack.gear": "永动齿轮：左右相邻工具触发时，齿轮另一侧工具冷却每触发至多-2秒，不减触发者自身",
   "tooltip.puzzlebackpack.hourglass": "时间沙漏：每10秒刷新相邻工具冷却（不含禁用/损坏）",
   "tooltip.puzzlebackpack.material.bone": "骨头 x%s：左右相邻剑伤害 +1（与数量无关）",

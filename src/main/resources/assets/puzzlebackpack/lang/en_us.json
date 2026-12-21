@@ -111,6 +111,7 @@
   "screen.puzzlebackpack.upgrade_title": "Backpack Upgrade Lv.%s->%s",
   "tooltip.puzzlebackpack.cooldown": "Effective cooldown %ss",
   "tooltip.puzzlebackpack.food": "Food: auto-eaten in the grid at hunger <= 14 (no pickiness; chorus fruit included and teleports)",
+  "tooltip.puzzlebackpack.food_values": "Hunger +%s, saturation +%s",
   "tooltip.puzzlebackpack.gear": "Perpetual gear: when a left/right-adjacent tool triggers, the tool on the gear's other side loses up to 2s cooldown per trigger, never the trigger itself",
   "tooltip.puzzlebackpack.hourglass": "Hourglass: refreshes neighbouring tools every 10s (not disabled/broken)",
   "tooltip.puzzlebackpack.material.bone": "Bone x%s: sword damage +1 when side-adjacent (count does not scale)",

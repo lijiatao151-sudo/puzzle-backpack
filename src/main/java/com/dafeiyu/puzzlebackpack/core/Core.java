@@ -329,6 +329,104 @@ public final class Core {
         return buildingMode && isBlockItem;
     }
 
+    // ---- auto-eat / durability pure decisions (自迭代第6批) ----
+    /** Grid food auto-eats at or below this hunger level. */
+    public static final int AUTO_EAT_HUNGER_THRESHOLD = 14;
+    public static boolean autoEatDue(int hunger) {
+        return hunger <= AUTO_EAT_HUNGER_THRESHOLD;
+    }
+
+    /**
+     * May this grid food auto-eat right now? Never while the player is
+     * using another item (drawing a bow, blocking, drinking milk to
+     * cure poison -- auto-eating a spider eye mid-drink re-poisoned
+     * them), and chorus fruit never while a vanilla container
+     * (chest/furnace/...) is open: its teleport closed the container
+     * by distance and the carried stack was swept into the pouch
+     * instead of returning to the chest. Other foods still eat with
+     * a container open; chorus waits for the container to close.
+     */
+    public static boolean autoEatPieceAllowed(String itemId, boolean usingItem,
+                                              boolean vanillaContainerOpen) {
+        if (usingItem) return false;
+        return !(vanillaContainerOpen && "minecraft:chorus_fruit".equals(itemId));
+    }
+
+    /**
+     * Nutrition actually eaten: the live item's FoodProperties when
+     * the item still exists (legacy pieces stored bread defaults for
+     * every food, and other mods may rebalance theirs), else the
+     * value stored on the piece (item removed from the game).
+     */
+    public static int autoEatNutrition(int storedNutrition, int itemNutrition,
+                                       boolean hasItemProps) {
+        return hasItemProps ? itemNutrition : storedNutrition;
+    }
+
+    /** Saturation modifier for FoodData.eat, same live-vs-stored rule.
+     *  The stored field is the saturation GAIN (modifier x nutrition
+     *  x 2), so the stored path divides it back out. */
+    public static float autoEatSaturationModifier(float storedGain,
+            int storedNutrition, float itemSatMod, boolean hasItemProps) {
+        return hasItemProps ? itemSatMod
+                : storedGain / Math.max(1, storedNutrition) / 2.0f;
+    }
+
+    /**
+     * Top-level {@code Unbreakable} flag in a serialized item tag
+     * (SNBT from CompoundTag.toString, e.g. {@code {Unbreakable:1b}}).
+     * Grid-tool durability spending ignored it, so an unbreakable
+     * sword (creative / other-mod) wore down and broke in the grid
+     * even though vanilla isDamageableItem() is false for it.
+     * Nested occurrences (a shulker's contents) do not count.
+     */
+    public static boolean tagUnbreakable(String tag) {
+        if (tag == null || tag.isEmpty()) return false;
+        int depth = 0;
+        boolean inString = false;
+        char quote = 0;
+        for (int i = 0; i < tag.length(); i++) {
+            char c = tag.charAt(i);
+            if (inString) {
+                if (c == '\\') i++;
+                else if (c == quote) inString = false;
+                continue;
+            }
+            if (c == '"' || c == '\'') { inString = true; quote = c; continue; }
+            if (c == '{' || c == '[') { depth++; continue; }
+            if (c == '}' || c == ']') { depth--; continue; }
+            if (depth == 1 && tag.startsWith("Unbreakable:", i)
+                    && (i == 1 || tag.charAt(i - 1) == ',' || tag.charAt(i - 1) == '{')) {
+                String rest = tag.substring(i + "Unbreakable:".length());
+                return rest.startsWith("1b") || rest.startsWith("1,")
+                        || rest.startsWith("1}") || rest.startsWith("true");
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Does a grid sword block bare-fist manual attacks (strict
+     * division)? A DISABLED sword already let fists work; a BROKEN
+     * sword blocked them forever even though it can never swing --
+     * the player could not punch at all until removing/disabling it.
+     */
+    public static boolean swordBlocksFist(ToolMode mode, boolean broken) {
+        return mode != ToolMode.DISABLED && !broken;
+    }
+
+    /**
+     * Damage value to render for a pouch stack whose remaining
+     * durability is stored separately: -1 (not damageable / full)
+     * renders undamaged, 0 remaining renders a fully worn bar.
+     * Pouch icons/tooltips built a plain stack, so a nearly-broken
+     * pouch tool/armour looked brand new (自迭代第6批).
+     */
+    public static int displayDamage(int maxDamage, int remainingDurability) {
+        if (maxDamage <= 0 || remainingDurability < 0) return 0;
+        return Math.max(0, maxDamage - remainingDurability);
+    }
+
     public static float miningProgress(int elapsedTicks, int totalTicks) {
         if (totalTicks <= 0) return elapsedTicks > 0 ? 1.0f : 0.0f;
         float p = (float) elapsedTicks / (float) totalTicks;

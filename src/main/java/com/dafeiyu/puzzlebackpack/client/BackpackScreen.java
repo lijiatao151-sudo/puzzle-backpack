@@ -48,6 +48,17 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
     /** init() also fires on window resize; sync only on first open. */
     private boolean syncRequested = false;
 
+    /** Pouch stack as it should render: remaining durability lives on
+     *  the slot, not in the tag, so a plain stack showed every pouch
+     *  tool/armour as brand new (no wear bar, no tooltip line). */
+    private static ItemStack pouchStack(PouchSlot s) {
+        ItemStack stack = pouchStack(s);
+        if (!stack.isEmpty() && stack.isDamageableItem())
+            stack.setDamageValue(Core.displayDamage(
+                    stack.getMaxDamage(), s.durability));
+        return stack;
+    }
+
     private Piece heldPiece() {
         return heldPouchSlot >= 0 ? heldPreview : data().byId(heldPieceId);
     }
@@ -314,7 +325,7 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
             drawSlot(g, sx - 1, sy - 1);
             PouchSlot s = d.pouch[i];
             if (!s.empty()) {
-                ItemStack stack = PieceItems.stackOf(s.itemId, s.count, s.tag);
+                ItemStack stack = pouchStack(s);
                 g.renderItem(stack, sx, sy);
                 g.renderItemDecorations(font, stack, sx, sy);
             }
@@ -541,7 +552,7 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
             if (mouseX >= sx - 1 && mouseX < sx + 17 && mouseY >= sy - 1 && mouseY < sy + 17) {
                 PouchSlot s = d.pouch[i];
                 if (!s.empty()) {
-                    ItemStack stack = PieceItems.stackOf(s.itemId, s.count, s.tag);
+                    ItemStack stack = pouchStack(s);
                     // Building mode ON reroutes block clicks to the
                     // building slot (incl. edible plantables and
                     // redstone dust); say so on hover (自迭代第9批).
@@ -620,7 +631,21 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
                 else
                     lines.add(Component.translatable("tooltip.puzzlebackpack.puzzle"));
             }
-            case FOOD -> lines.add(Component.translatable("tooltip.puzzlebackpack.food"));
+            case FOOD -> {
+                lines.add(Component.translatable("tooltip.puzzlebackpack.food"));
+                // Exact values, live item properties first (the same
+                // values auto-eat will actually apply, 自迭代第6批).
+                var food = PieceItems.iconStack(p).getFoodProperties(
+                        net.minecraft.client.Minecraft.getInstance().player);
+                int nutrition = Core.autoEatNutrition(p.nutrition,
+                        food == null ? 0 : food.getNutrition(), food != null);
+                float satGain = food != null
+                        ? food.getSaturationModifier() * nutrition * 2.0f
+                        : p.saturation;
+                lines.add(Component.translatable(
+                        "tooltip.puzzlebackpack.food_values", nutrition,
+                        String.format(java.util.Locale.ROOT, "%.1f", satGain)));
+            }
         }
         return lines;
     }

@@ -1119,19 +1119,44 @@ public class RuntimeEvents {
 
         // Auto-eat food placed in the grid only (pouch food is never eaten,
         // and no pickiness: any edible, spider eye included, effects apply)
-        if (time % 20 == 0 && !sp.isSleeping() && sp.getFoodData().getFoodLevel() <= 14) {
+        if (time % 20 == 0 && !sp.isSleeping()
+                && Core.autoEatDue(sp.getFoodData().getFoodLevel())) {
+            // A vanilla container (chest/furnace/...) open: chorus
+            // fruit waits (its teleport would close the container by
+            // distance and sweep the carried stack into the pouch);
+            // the backpack menu and no menu are fine (自迭代第6批).
+            boolean vanillaContainerOpen = sp.containerMenu != sp.inventoryMenu
+                    && !(sp.containerMenu
+                            instanceof com.dafeiyu.puzzlebackpack.menu.BackpackMenu);
             for (Piece p : d.pieces) {
                 // No pickiness, chorus fruit included: it teleports
                 // the player exactly like eating it by hand. Removing
                 // p below then breaking never advances the iterator,
-                // so no copy of the list is needed.
-                if (p.inGrid && p.kind == PieceKind.FOOD) {
-                    sp.getFoodData().eat(p.nutrition, p.saturation / Math.max(1, p.nutrition) / 2.0f);
+                // so no copy of the list is needed. Skipped pieces
+                // (using another item / chorus in a container) do not
+                // block later food in the grid.
+                if (p.inGrid && p.kind == PieceKind.FOOD
+                        && Core.autoEatPieceAllowed(p.itemId, sp.isUsingItem(),
+                                vanillaContainerOpen)) {
                     // Tagged stack: suspicious stew carries its effect
                     // in item NBT, not FoodProperties, and the untagged
                     // stack built here used to eat it effect-free.
                     ItemStack foodStack = PieceItems.stackOf(p.itemId, 1, p.tag);
-                    FoodProperties food = foodStack.getItem().getFoodProperties();
+                    // Live stack FoodProperties win over the values
+                    // stored on the piece: legacy pieces stored bread
+                    // defaults for every food, and stack-aware food
+                    // properties (other mods) were read off the item
+                    // type, not the stack (自迭代第6批). Stored values
+                    // remain the fallback when the item is gone.
+                    FoodProperties food = foodStack.getFoodProperties(sp);
+                    sp.getFoodData().eat(
+                            Core.autoEatNutrition(p.nutrition,
+                                    food == null ? 0 : food.getNutrition(),
+                                    food != null),
+                            Core.autoEatSaturationModifier(p.saturation,
+                                    p.nutrition,
+                                    food == null ? 0f : food.getSaturationModifier(),
+                                    food != null));
                     if (food != null) {
                         for (var effect : food.getEffects()) {
                             if (rng.nextFloat() < effect.getSecond())
@@ -1200,6 +1225,10 @@ public class RuntimeEvents {
 
     /** Durability use honouring Unbreaking on the stored item NBT. */
     private void spendDurability(BackpackData d, Piece tool) {
+        // Unbreakable tools never wear: vanilla isDamageableItem() is
+        // false for them, but grid spending only checked Unbreaking,
+        // so an unbreakable sword broke in the grid (自迭代第6批).
+        if (Core.tagUnbreakable(tool.tag)) return;
         int unbreaking = PieceItems.enchantLevel(tool, Enchantments.UNBREAKING);
         if (unbreaking > 0 && rng.nextInt(unbreaking + 1) != 0) return;
         d.useDurability(tool, rng.nextInt(100));
@@ -1392,7 +1421,10 @@ public class RuntimeEvents {
         for (Piece sword : d.pieces) {
             if (!sword.inGrid || sword.kind != PieceKind.SWORD
                     || sword.mode == ToolMode.DISABLED) continue;
-            hasSword = true;
+            // A broken sword can never swing, so it must not block
+            // bare fists forever (a disabled sword already did not).
+            if (Core.swordBlocksFist(sword.mode, sword.broken()))
+                hasSword = true;
             if (!sword.broken() && sword.cooldown <= 0
                     && sword.mode == ToolMode.MANUAL) {
                 if (occ == null) occ = d.occupancyMap();
