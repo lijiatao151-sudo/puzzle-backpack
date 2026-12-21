@@ -33,3 +33,6 @@ run/
 !gradle/wrapper/gradle-wrapper.jar
 .idea/
 *.class
+
+logs/
+audit-group*.md
