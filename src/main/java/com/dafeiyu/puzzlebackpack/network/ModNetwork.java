@@ -35,6 +35,15 @@ public final class ModNetwork {
 
     private ModNetwork() {}
 
+    /** Decode-side limits (readUtf): an over-long string throws on decode
+     *  and disconnects the client, so degrade to "" at encode time. */
+    private static String safeTag(String tag) {
+        return tag == null || tag.length() > 8192 ? "" : tag;
+    }
+    private static String safeItemId(String itemId) {
+        return itemId == null || itemId.length() > 256 ? "" : itemId;
+    }
+
     public enum Action {
         MOVE_PIECE, PIECE_TO_TRAY, PIECE_TO_POUCH, SPLIT_PUZZLE, TOGGLE_TARGET,
         CHOOSE_UPGRADE, REROLL, POUCH_CLICK, BUILDING_CLICK, TOGGLE_BUILDING_MODE,
@@ -53,13 +62,24 @@ public final class ModNetwork {
             buf.writeEnum(p.action); buf.writeInt(p.a); buf.writeInt(p.b); buf.writeInt(p.c); buf.writeInt(p.d);
         }
         static ActionPacket decode(FriendlyByteBuf buf) {
-            return new ActionPacket(buf.readEnum(Action.class), buf.readInt(), buf.readInt(), buf.readInt(), buf.readInt());
+            // Never readEnum(): an illegal ordinal would throw and drop
+            // the connection. Consume the packet, mark action null, and
+            // let handle() discard it with a log line.
+            int ordinal = buf.readVarInt();
+            int a = buf.readInt(), b = buf.readInt(), c = buf.readInt(), d = buf.readInt();
+            Action[] actions = Action.values();
+            if (ordinal < 0 || ordinal >= actions.length) {
+                PuzzleBackpackMod.LOGGER.warn(
+                        "Discarding puzzle backpack action with illegal ordinal {}", ordinal);
+                return new ActionPacket(null, a, b, c, d);
+            }
+            return new ActionPacket(actions[ordinal], a, b, c, d);
         }
         static void handle(ActionPacket p, Supplier<NetworkEvent.Context> ctx) {
             NetworkEvent.Context c = ctx.get();
             c.enqueueWork(() -> {
                 ServerPlayer player = c.getSender();
-                if (player != null) ServerActions.handle(player, p);
+                if (player != null && p.action != null) ServerActions.handle(player, p);
             });
             c.setPacketHandled(true);
         }
@@ -86,12 +106,16 @@ public final class ModNetwork {
         }
         static void encode(OrbitPacket p, FriendlyByteBuf buf) {
             buf.writeUUID(p.player);
-            buf.writeVarInt(p.entries.size());
-            for (OrbitEntry e : p.entries) {
+            // Decode caps at 64 entries; encoding more would leave unread
+            // bytes / desync, so truncate here to match.
+            int n = Math.min(64, p.entries.size());
+            buf.writeVarInt(n);
+            for (int i = 0; i < n; i++) {
+                OrbitEntry e = p.entries.get(i);
                 buf.writeVarInt(e.pieceId);
-                buf.writeUtf(e.itemId == null ? "" : e.itemId);
+                buf.writeUtf(safeItemId(e.itemId));
                 buf.writeBoolean(e.broken);
-                buf.writeUtf(e.tag == null ? "" : e.tag);
+                buf.writeUtf(safeTag(e.tag));
             }
         }
         static OrbitPacket decode(FriendlyByteBuf buf) {
@@ -136,8 +160,8 @@ public final class ModNetwork {
             buf.writeVarInt(p.entityId);
             buf.writeBoolean(p.block != null);
             if (p.block != null) buf.writeBlockPos(p.block);
-            buf.writeUtf(p.itemId);
-            buf.writeUtf(p.tag);
+            buf.writeUtf(safeItemId(p.itemId));
+            buf.writeUtf(safeTag(p.tag));
         }
         static StrikePacket decode(FriendlyByteBuf buf) {
             UUID player = buf.readUUID();
@@ -170,8 +194,13 @@ public final class ModNetwork {
     }
 
     public static void sync(ServerPlayer player) {
+        CompoundTag tag = DataNbt.write(PlayerData.get(player));
+        // Never ship the offer seed: with it a client could predict
+        // future upgrade offers / rerolls. The issued offer itself is
+        // already in the tag, so the client needs nothing else.
+        tag.remove("OfferSeed");
         CHANNEL.send(PacketDistributor.PLAYER.with(() -> player),
-                new SyncPacket(DataNbt.write(PlayerData.get(player))));
+                new SyncPacket(tag));
         broadcastOrbitIfChanged(player);
     }
 

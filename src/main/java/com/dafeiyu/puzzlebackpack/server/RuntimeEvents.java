@@ -58,20 +58,27 @@ import java.util.*;
 public class RuntimeEvents {
     private final Random rng = new Random();
     private static final class LastBreak {
-        final UUID player; final BlockPos pos; final PieceKind kind;
+        final UUID player; final net.minecraft.resources.ResourceKey<net.minecraft.world.level.Level> dimension;
+        final BlockPos pos; final PieceKind kind;
         final long tick; final BlockState state;
         boolean bonusDone;
         boolean toolUsed;
-        LastBreak(UUID player, BlockPos pos, PieceKind kind, long tick, BlockState state) {
-            this.player = player; this.pos = pos; this.kind = kind;
+        LastBreak(UUID player, net.minecraft.resources.ResourceKey<net.minecraft.world.level.Level> dimension,
+                  BlockPos pos, PieceKind kind, long tick, BlockState state) {
+            this.player = player; this.dimension = dimension; this.pos = pos; this.kind = kind;
             this.tick = tick; this.state = state;
         }
     }
-    /** Recent breaks by position: fast multi-block mining and several
-     *  players in one spot must not overwrite each other's drop routing. */
-    private final Map<BlockPos, LastBreak> lastBreak = new HashMap<>();
-    /** Next game tick a target may be sword-hit again (~0.5s window). */
-    private final Map<Integer, Long> nextSwordHitTick = new HashMap<>();
+    /** Recent breaks as a list: the same coordinates in another dimension,
+     *  another player in the same spot, or fast multi-block mining must
+     *  never overwrite each other's drop routing / bonus binding. Entries
+     *  carry player + dimension + pos + tool kind and are pruned by age. */
+    private final List<LastBreak> lastBreak = new ArrayList<>();
+    /** Next game tick a target may be sword-hit again by the same attacker
+     *  (~0.5s window), keyed per attacker so players don't share cooldowns
+     *  and one player's entries can be dropped on respawn/dimension change. */
+    private record SwordKey(UUID attacker, int targetId) {}
+    private final Map<SwordKey, Long> nextSwordHitTick = new HashMap<>();
     private final Set<UUID> pendingSave = new HashSet<>();
     private final Set<UUID> pendingSync = new HashSet<>();
 
@@ -93,7 +100,7 @@ public class RuntimeEvents {
             ModNetwork.clearOrbit(sp);
             PlayerData.onLogout(sp);
             ServerActions.onLogout(sp);
-            lastBreak.values().removeIf(lb -> lb.player.equals(sp.getUUID()));
+            clearPlayerTransient(sp);
             miningCursor.keySet().removeIf(k -> k.startsWith(sp.getUUID() + ":"));
         }
     }
@@ -118,6 +125,7 @@ public class RuntimeEvents {
     public void onRespawn(PlayerEvent.PlayerRespawnEvent e) {
         if (e.getEntity() instanceof ServerPlayer sp) {
             cancelMining(sp);
+            clearPlayerTransient(sp);
             ServerActions.applyVitality(sp);
             ServerActions.syncAndSave(sp);
         }
@@ -126,9 +134,18 @@ public class RuntimeEvents {
     @SubscribeEvent
     public void onDimension(PlayerEvent.PlayerChangedDimensionEvent e) {
         if (e.getEntity() instanceof ServerPlayer sp) {
-            activeMining.remove(sp.getUUID()); // crack stage was in old dimension
+            cancelMining(sp); // crack stage / target was in the old dimension
+            clearPlayerTransient(sp);
             ServerActions.syncAndSave(sp);
         }
+    }
+
+    /** Drop every per-player transient keyed to the old body/dimension:
+     *  queued mining clicks, recent-break drop routing, sword cooldowns. */
+    private void clearPlayerTransient(ServerPlayer sp) {
+        pendingMine.remove(sp.getUUID());
+        lastBreak.removeIf(lb -> lb.player.equals(sp.getUUID()));
+        nextSwordHitTick.keySet().removeIf(k -> k.attacker().equals(sp.getUUID()));
     }
 
     // ---------- XP orbs only ----------
@@ -145,7 +162,7 @@ public class RuntimeEvents {
                         SoundEvents.PLAYER_LEVELUP, SoundSource.PLAYERS, 0.7f, 1.0f);
                 ServerActions.syncAndSave(sp);
             }
-            else pendingSync.add(sp.getUUID());
+            else { pendingSync.add(sp.getUUID()); pendingSave.add(sp.getUUID()); }
         }
     }
 
@@ -197,7 +214,13 @@ public class RuntimeEvents {
         if (remainder <= 0) drop.discard();
         else drop.getItem().setCount(remainder);
         // New cards: MINER +1 ore drop, HARVEST +1 log drop (supplement).
-        if (!lb.bonusDone && lb.toolUsed && !mainDrop.isEmpty()) {
+        // The bonus is bound to this player's own break: same dimension,
+        // the drop spawned inside the exact broken block, and the tool
+        // kind that broke it -- a neighbour's nearby drop never pays out.
+        boolean ownBlockDrop = lb.player.equals(sp.getUUID())
+                && lb.dimension.equals(sp.level().dimension())
+                && drop.blockPosition().equals(lb.pos);
+        if (ownBlockDrop && !lb.bonusDone && lb.toolUsed && !mainDrop.isEmpty()) {
             lb.bonusDone = true;
             int bonus = 0;
             if (lb.kind == PieceKind.PICKAXE && isOre(lb.state)) bonus = d.minerBonus;
@@ -220,17 +243,12 @@ public class RuntimeEvents {
     }
 
     private boolean isOre(BlockState state) {
+        if (state.is(net.minecraftforge.common.Tags.Blocks.ORES)) return true;
         String path = ForgeRegistries.BLOCKS.getKey(state.getBlock()).getPath();
         return path.endsWith("_ore") || path.equals("ancient_debris");
     }
 
     // ---------- strict tool division ----------
-    private PieceKind requiredKind(BlockState state) {
-        if (state.is(BlockTags.MINEABLE_WITH_AXE)) return PieceKind.AXE;
-        if (state.is(BlockTags.MINEABLE_WITH_PICKAXE)) return PieceKind.PICKAXE;
-        if (state.is(BlockTags.MINEABLE_WITH_SHOVEL)) return PieceKind.SHOVEL;
-        return null;
-    }
     /** Multi-tag blocks: use whichever division tool is actually ready. */
     private PieceKind requiredKind(BlockState state, BackpackData d) {
         PieceKind[] kinds = {PieceKind.AXE, PieceKind.PICKAXE, PieceKind.SHOVEL};
@@ -277,9 +295,11 @@ public class RuntimeEvents {
     public void onBreakSpeed(PlayerEvent.BreakSpeed e) {
         if (!(e.getEntity() instanceof ServerPlayer sp) || sp.isCreative()
                 || sp.isSpectator()) return;
-        PieceKind kind = requiredKind(e.getState());
-        if (kind == null) return;
         BackpackData d = PlayerData.get(sp);
+        // Multi-tag blocks follow whichever division tool is ready,
+        // exactly like the break itself will.
+        PieceKind kind = requiredKind(e.getState(), d);
+        if (kind == null) return;
         Piece tool = readyTool(d, kind);
         if (tool != null) {
             int eff = PieceItems.enchantLevel(tool, Enchantments.BLOCK_EFFICIENCY);
@@ -293,12 +313,12 @@ public class RuntimeEvents {
         if (!(e.getEntity() instanceof ServerPlayer sp) || sp.isCreative()
                 || sp.isSpectator()) return;
         BlockState state = e.getTargetBlock();
-        PieceKind kind = requiredKind(state);
+        BackpackData d = PlayerData.get(sp);
+        PieceKind kind = requiredKind(state, d);
         if (kind == null) return;
         int needed = state.is(BlockTags.NEEDS_DIAMOND_TOOL) ? 3
                 : state.is(BlockTags.NEEDS_IRON_TOOL) ? 2
                 : state.is(BlockTags.NEEDS_STONE_TOOL) ? 1 : 0;
-        BackpackData d = PlayerData.get(sp);
         Piece tool = anyTool(d, kind);
         e.setCanHarvest(tool != null && tool.tier.harvestLevel() >= needed);
     }
@@ -329,10 +349,13 @@ public class RuntimeEvents {
             e.setCanceled(true);
             return;
         }
-        LastBreak lb = new LastBreak(sp.getUUID(), e.getPos(), kind,
+        LastBreak lb = new LastBreak(sp.getUUID(), sp.level().dimension(), e.getPos(), kind,
                 sp.level().getGameTime(), e.getState());
         lb.toolUsed = tool != null;
-        lastBreak.put(e.getPos(), lb);
+        long nowTick = sp.level().getGameTime();
+        lastBreak.removeIf(old -> old.dimension.equals(lb.dimension)
+                && nowTick - old.tick > 100);
+        lastBreak.add(lb);
         if (tool != null) {
             spendDurability(d, tool);
             d.onToolTriggered(tool);
@@ -406,6 +429,10 @@ public class RuntimeEvents {
         if (state.getDestroySpeed(sp.level(), pos) < 0) return; // unbreakable
         if (sp.distanceToSqr(pos.getX() + 0.5, pos.getY() + 0.5, pos.getZ() + 0.5) > 36.0)
             return;                                   // out of reach
+        // One server-side line-of-sight check at click time: the client
+        // cannot queue/send a tool at a block it is not actually looking
+        // at (through walls). Digging then continues without re-checks.
+        if (!lookingAt(sp, pos)) return;
         BackpackData d = PlayerData.get(sp);
         Piece tool = readyAutoTool(sp, d, kind);
         if (tool == null) {
@@ -455,7 +482,8 @@ public class RuntimeEvents {
         Piece tool = d.byId(m.pieceId);
         BlockState state = sp.level().getBlockState(m.pos);
         // Re-validate every tick (server authoritative): tool still AUTO
-        // and unbroken, block unchanged, still in reach and looked at.
+        // and unbroken, block unchanged, still in reach. (Line of sight
+        // was checked once at click time; looking away does not cancel.)
         boolean valid = tool != null && tool.inGrid && tool.kind == m.kind
                 && tool.mode == ToolMode.AUTO && !tool.broken()
                 && state.is(m.state.getBlock())
@@ -604,6 +632,7 @@ public class RuntimeEvents {
         d.tickCooldowns();
         if (pendingSave.remove(sp.getUUID())) PlayerData.save(sp);
         if (pendingSync.remove(sp.getUUID())) ModNetwork.sync(sp);
+        ServerActions.flushCorrectionSync(sp); // rate-limit drops, coalesced
         if (sp.isCreative() || sp.isSpectator() || !sp.isAlive()) {
             cancelMining(sp);
             return;
@@ -613,8 +642,9 @@ public class RuntimeEvents {
         tickMining(sp, d, time); // AUTO tool digging (left-click)
 
         java.util.List<Piece> grid = d.gridPieces();
-        // Auto sword (video: sword fights by itself, AUTO mode only)
-        if (time % 2 == 0) {
+        // Auto sword (video: sword fights by itself, AUTO mode only).
+        // Sleeping pauses it: no fighting monsters from bed.
+        if (time % 2 == 0 && !sp.isSleeping()) {
             LivingEntity target = null;
             boolean searched = false;
             for (Piece sword : grid) {
@@ -693,7 +723,8 @@ public class RuntimeEvents {
     /** One sword hit: damage, ~0.5s invulnerable cap, durability, cooldown, kill rewards. */
     private void swordHit(ServerPlayer sp, BackpackData d, Piece sword, LivingEntity target) {
         long now = sp.level().getGameTime();
-        if (now < nextSwordHitTick.getOrDefault(target.getId(), 0L)) return;
+        SwordKey swordKey = new SwordKey(sp.getUUID(), target.getId());
+        if (now < nextSwordHitTick.getOrDefault(swordKey, 0L)) return;
         boolean wasAlive = target.isAlive();
         int sharpness = PieceItems.enchantLevel(sword, Enchantments.SHARPNESS);
         float damage = d.swordDamage(sword)
@@ -721,7 +752,9 @@ public class RuntimeEvents {
         // ~0.5s between sword hits on one target (video), enforced by
         // timestamp because vanilla invulnerableTime alone allows
         // full-damage hits every tick once capped at 10.
-        nextSwordHitTick.put(target.getId(), now + 10);
+        nextSwordHitTick.put(swordKey, now + 10);
+        if (nextSwordHitTick.size() > 256)
+            nextSwordHitTick.values().removeIf(t -> t <= now);
         if (target.invulnerableTime > 10) target.invulnerableTime = 10;
         spendDurability(d, sword);
         d.onToolTriggered(sword);
@@ -799,18 +832,35 @@ public class RuntimeEvents {
     public void onJoin(EntityJoinLevelEvent e) {
         if (e.getLevel().isClientSide()) return;
         if (!(e.getEntity() instanceof ItemEntity drop)) return;
-        long now = e.getLevel().getGameTime();
-        if (lastBreak.size() > 64) lastBreak.values().removeIf(lb -> now - lb.tick > 100);
-        // Exact position first, then nearest recent break.
+        if (!(e.getLevel() instanceof net.minecraft.server.level.ServerLevel sl)) return;
+        long now = sl.getGameTime();
+        if (lastBreak.size() > 64)
+            lastBreak.removeIf(lb -> lb.dimension.equals(sl.dimension())
+                    && now - lb.tick > 100);
+        // A drop thrown/owned by someone is never a block drop of another
+        // player's break (block drops have no owner).
+        Entity owner = drop.getOwner();
+        // Bind to one specific break: same dimension, within 3 ticks,
+        // spawned inside/adjacent to that exact block; nearest wins,
+        // ties go to the most recent break.
         LastBreak best = null;
         double bestDist = Double.MAX_VALUE;
-        for (LastBreak lb : lastBreak.values()) {
-            if (now - lb.tick > 3) continue;
-            double dist = drop.blockPosition().distSqr(lb.pos);
-            if (dist > 2) continue;
-            if (dist < bestDist) { bestDist = dist; best = lb; }
+        for (LastBreak lb : lastBreak) {
+            if (!lb.dimension.equals(sl.dimension())) continue;
+            if (now - lb.tick > 3 || now < lb.tick) continue;
+            if (owner != null && !owner.getUUID().equals(lb.player)) continue;
+            double dx = drop.getX() - (lb.pos.getX() + 0.5);
+            double dy = drop.getY() - (lb.pos.getY() + 0.5);
+            double dz = drop.getZ() - (lb.pos.getZ() + 0.5);
+            double dist = dx * dx + dy * dy + dz * dz;
+            if (dist > 2.25) continue; // beyond the block's immediate shell
+            if (dist < bestDist - 1.0e-9
+                    || (Math.abs(dist - bestDist) <= 1.0e-9
+                        && best != null && lb.tick > best.tick)) {
+                bestDist = dist; best = lb;
+            }
         }
-        if (best != null && e.getLevel() instanceof net.minecraft.server.level.ServerLevel sl
+        if (best != null
                 && sl.getPlayerByUUID(best.player) instanceof ServerPlayer sp
                 && !sp.isCreative() && !sp.isSpectator()) {
             routeBlockDrop(sp, best, drop);

@@ -321,7 +321,7 @@ class CoreTest {
     @Test void placementCollisionAndBounds() {
         BackpackData d = BackpackData.createStarter(1);
         Piece sword = d.gridPieces().stream().filter(p -> p.kind == PieceKind.SWORD).findFirst().orElseThrow();
-        assertFalse(d.canPlace(sword, 3, 1, 0), "axe occupies there");
+        assertFalse(d.canPlace(sword, 3, 1, 0), "gear/axe occupy there");
         assertTrue(d.canPlace(sword, 2, 1, 0), "its own cells");
         assertTrue(d.canPlace(sword, 5, 3, 1), "horizontal in free bottom cells (5,3)(6,3)");
     }
@@ -607,6 +607,111 @@ class CoreTest {
         assertTrue(Core.orbitHeight(1) > Core.orbitHeight(0));
         assertTrue(Core.orbitScale(27, 3) >= 0.4f);
         assertTrue(Core.orbitScale(27, 0) < Core.orbitScale(3, 0));
+    }
+
+    @Test void starterLayoutNoOverlapGearBetweenTools() {
+        BackpackData d = BackpackData.createStarter(42);
+        // no two grid pieces share a cell
+        java.util.Set<Long> cells = new java.util.HashSet<>();
+        for (Piece p : d.gridPieces())
+            for (int[] c : p.cells())
+                assertTrue(cells.add(((long) (p.x + c[0]) << 32) | (p.y + c[1] & 0xffffffffL)),
+                        "overlap at " + (p.x + c[0]) + "," + (p.y + c[1]));
+        assertEquals(cells.size(), d.occupiedCells());
+        assertTrue(d.occupiedCells() <= 12, "occupied=" + d.occupiedCells());
+        assertTrue(d.unlockedCount() - d.occupiedCells() >= 3, "at least 3 free cells");
+        // gear sandwiched: a tool on BOTH its left and right
+        Piece gear = d.gridPieces().stream().filter(p -> p.kind == PieceKind.GEAR)
+                .findFirst().orElseThrow();
+        var occ = d.occupancyMap();
+        Piece left = occ.get(((long) (gear.x - 1) << 32) | (gear.y & 0xffffffffL));
+        Piece right = occ.get(((long) (gear.x + 1) << 32) | (gear.y & 0xffffffffL));
+        assertNotNull(left); assertTrue(left.isTool(), "tool left of gear");
+        assertNotNull(right); assertTrue(right.isTool(), "tool right of gear");
+        assertEquals(2, d.sideTools(gear).size());
+        // mutual cut actually fires from the starter layout
+        right.cooldown = 100;
+        d.onToolTriggered(left);
+        assertEquals(60, right.cooldown, "gear cuts the other tool by 2s");
+        // shovel in tray, no free puzzle pieces
+        assertTrue(d.trayPieces().stream().anyMatch(p -> p.kind == PieceKind.SHOVEL));
+        assertTrue(d.trayPuzzlePieces().isEmpty(), "tray puzzle x0");
+    }
+
+    @Test void chooseAndRerollPreIssueNextOffer() {
+        BackpackData d = BackpackData.createStarter(7);
+        d.pendingUpgrades = 2;
+        List<UpgradeCard> first = d.upgradeChoices();
+        assertTrue(d.chooseUpgrade(first.get(0)));
+        assertEquals(1, d.pendingUpgrades);
+        // next group already issued: snapshot == what choices() returns,
+        // stable across calls (client display == server honoured offer)
+        assertNotNull(d.issuedOffer, "next offer pre-issued after choose");
+        assertEquals(d.offerCount, d.issuedOfferCount);
+        assertEquals(d.issuedOffer, d.upgradeChoices());
+        assertEquals(d.upgradeChoices(), d.upgradeChoices());
+        // reroll also pre-issues, with none of the previous three cards
+        List<UpgradeCard> before = d.upgradeChoices();
+        d.pouchAdd("minecraft:gold_ingot", 2, 64);
+        assertTrue(d.reroll());
+        assertNotNull(d.issuedOffer, "rerolled offer pre-issued");
+        assertEquals(d.offerCount, d.issuedOfferCount);
+        assertEquals(d.issuedOffer, d.upgradeChoices());
+        for (UpgradeCard c : d.issuedOffer)
+            assertFalse(before.contains(c), "reroll replaces all three cards");
+        assertNull(d.rerollExcluded, "exclusion consumed by pre-issue");
+    }
+
+    @Test void materialMergeRequiresEqualTag() {
+        BackpackData d = BackpackData.createStarter(1); // untagged coal x1 in tray
+        String tagA = "{display:{Name:'a'}}", tagB = "{display:{Name:'b'}}";
+        Piece a = d.addMaterialCount(Material.COAL, "minecraft:coal", 5, tagA);
+        assertEquals(5, a.count, "tagged coal does not merge into untagged starter coal");
+        assertEquals(tagA, a.tag);
+        Piece a2 = d.addMaterialCount(Material.COAL, "minecraft:coal", 3, tagA);
+        assertSame(a, a2); assertEquals(8, a.count, "equal tags merge");
+        Piece b = d.addMaterialCount(Material.COAL, "minecraft:coal", 2, tagB);
+        assertNotSame(a, b); assertEquals(2, b.count, "different tag stays separate");
+        Piece plain = d.addMaterialCount(Material.COAL, "minecraft:charcoal", 4);
+        assertEquals(5, plain.count, "untagged still merges with starter coal");
+        assertEquals("", plain.tag);
+    }
+
+    @Test void xpCappedAtMaxLevel() {
+        BackpackData d = BackpackData.createStarter(1);
+        d.addExperienceFromOrb(Integer.MAX_VALUE);
+        assertEquals(10000, d.level);
+        assertTrue(d.xp < d.xpForNextLevel(), "xp below next threshold, xp=" + d.xp);
+        assertTrue(d.xp <= 1000000, "xp within DataNbt ceiling");
+        int xpAtCap = d.xp;
+        d.addExperienceFromOrb(Integer.MAX_VALUE);
+        assertEquals(xpAtCap, d.xp, "max level does not bank more xp");
+    }
+
+    @Test void hourglassSkipsDisabledAndBrokenTools() {
+        BackpackData d = new BackpackData();
+        d.initialized = true;
+        d.unlockStarterShape();
+        Piece glass = new Piece(1, PieceKind.HOURGLASS); glass.inGrid = true; glass.x = 4; glass.y = 2;
+        Piece disabled = new Piece(2, PieceKind.SWORD); disabled.inGrid = true;
+        disabled.x = 3; disabled.y = 1; disabled.mode = ToolMode.DISABLED;
+        Piece broken = new Piece(3, PieceKind.AXE); broken.inGrid = true;
+        broken.x = 5; broken.y = 1; broken.durability = 0;
+        Piece auto = new Piece(4, PieceKind.PICKAXE); auto.inGrid = true;
+        auto.x = 3; auto.y = 3; // stem cell (4,4), bar cell (4,3) touches the glass
+        d.pieces.addAll(List.of(glass, disabled, broken, auto));
+        disabled.cooldown = 50; broken.cooldown = 50; auto.cooldown = 50;
+        d.tickCounter = 199;
+        d.tickCooldowns(); // tick 200: hourglass fires
+        assertEquals(49, disabled.cooldown, "disabled tool not refreshed");
+        assertEquals(49, broken.cooldown, "broken tool not refreshed");
+        assertEquals(0, auto.cooldown, "healthy neighbour refreshed");
+    }
+
+    @Test void buildingAddRespectsItemMaxStack() {
+        BackpackData d = BackpackData.createStarter(1);
+        assertEquals(4, d.buildingAdd("minecraft:white_banner", 20, "", 16));
+        assertEquals(16, d.buildingCount, "16-stack item caps the slot at 16");
     }
 
     @Test void xpThresholdsExact() {

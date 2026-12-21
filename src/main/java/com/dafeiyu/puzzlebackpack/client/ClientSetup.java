@@ -54,6 +54,10 @@ public final class ClientSetup {
             "key.puzzlebackpack.rotate", InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_R,
             "key.categories.puzzlebackpack");
 
+    /** Last seen pending count; -1 until first sync after login. */
+    private static int lastPendingUpgrades = -1;
+    private static boolean pendingNoticeQueued = false;
+
     private ClientSetup() {}
 
     public static void init() {
@@ -161,12 +165,17 @@ public final class ClientSetup {
             for (int i = 0; i < segments; i++) {
                 int sx = x + 30 + i * (segW + 1);
                 boolean filled = ready >= (i + 1) / (float) segments;
-                g.fill(sx, cy + 3, sx + segW, cy + 9, filled ? 0xFF4CAF50 : 0xFF444444);
+                // Disabled tools never read as "ready green".
+                int segColor = !filled ? 0xFF444444
+                        : tool.mode == ToolMode.DISABLED ? 0xFF777777 : 0xFF4CAF50;
+                g.fill(sx, cy + 3, sx + segW, cy + 9, segColor);
             }
             // durability %
             int durPct = tool.maxDurability > 0
                     ? Math.round(100f * tool.durability / tool.maxDurability) : 0;
-            g.drawString(mc.font, durPct + "%", x + 82, cy + 2, 0xFFCCCCCC, true);
+            int durColor = durPct <= 10 ? 0xFFFF5555
+                    : durPct <= 25 ? 0xFFFFD54F : 0xFFCCCCCC;
+            g.drawString(mc.font, durPct + "%", x + 82, cy + 2, durColor, true);
             // ready / remaining seconds
             if (tool.broken()) {
                 g.drawString(mc.font, Component.translatable("hud.puzzlebackpack.broken"),
@@ -189,9 +198,13 @@ public final class ClientSetup {
                     x + 6, cy + 1, 0xFFAAAAAA, true);
             cy += 12;
         }
-        Component footer = Component.translatable(d.buildingMode
+        // Count puzzle CELLS (a 2-cell piece is 2), and never claim
+        // "B paused/placing" while the building slot is empty.
+        Component footer = d.buildingCount <= 0
+                ? Component.translatable("hud.puzzlebackpack.footer", d.trayPuzzleCells())
+                : Component.translatable(d.buildingMode
                         ? "hud.puzzlebackpack.footer_placing" : "hud.puzzlebackpack.footer_paused",
-                d.trayPuzzlePieces().size());
+                        d.trayPuzzleCells());
         g.drawString(mc.font, footer, x + 6, cy + 2, 0xFFAAAAAA, true);
     }
 
@@ -238,6 +251,20 @@ public final class ClientSetup {
             return;
         }
         if (!mc.isPaused()) ClientData.tickLocal();
+        // Action-bar nudge when a new upgrade becomes pending; queued
+        // while a screen is open so it is not hidden behind it.
+        if (!mc.player.isCreative() && !mc.player.isSpectator()) {
+            int pending = ClientData.get().pendingUpgrades;
+            if (lastPendingUpgrades >= 0 && pending > lastPendingUpgrades)
+                pendingNoticeQueued = true;
+            lastPendingUpgrades = pending;
+            if (pendingNoticeQueued && mc.screen == null) {
+                pendingNoticeQueued = false;
+                if (pending > 0)
+                    mc.player.displayClientMessage(Component.translatable(
+                            "hud.puzzlebackpack.pending_action", pending), true);
+            }
+        }
         while (KEY_BACKPACK.consumeClick()) {
             // If bound to the same key as vanilla inventory, the
             // ScreenEvent.Opening intercept already opens our screen.
@@ -266,5 +293,7 @@ public final class ClientSetup {
     public void onLoggingOut(net.minecraftforge.client.event.ClientPlayerNetworkEvent.LoggingOut e) {
         ClientData.reset();
         OrbitClient.reset();
+        lastPendingUpgrades = -1;
+        pendingNoticeQueued = false;
     }
 }

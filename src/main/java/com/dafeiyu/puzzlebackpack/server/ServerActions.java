@@ -1,5 +1,6 @@
 package com.dafeiyu.puzzlebackpack.server;
 
+import com.dafeiyu.puzzlebackpack.PuzzleBackpackMod;
 import com.dafeiyu.puzzlebackpack.core.Core;
 import com.dafeiyu.puzzlebackpack.core.Core.*;
 import com.dafeiyu.puzzlebackpack.menu.BackpackMenu;
@@ -42,7 +43,10 @@ public final class ServerActions {
         AttributeInstance attr = player.getAttribute(Attributes.MAX_HEALTH);
         if (attr == null) return;
         attr.removeModifier(VITALITY_UUID);
-        double bonus = d.maxHealth() - Core.BASE_MAX_HEALTH;
+        // Cap total at three rows even if another mod changed the base.
+        double base = attr.getBaseValue();
+        double bonus = Math.max(0, Math.min(Core.MAX_HEALTH_CAP,
+                base + d.vitality * 2.0) - base);
         if (bonus > 0) {
             attr.addPermanentModifier(new AttributeModifier(VITALITY_UUID,
                     "puzzlebackpack vitality", bonus, AttributeModifier.Operation.ADDITION));
@@ -83,6 +87,10 @@ public final class ServerActions {
 
     public static void openBackpack(ServerPlayer player) {
         if (!player.isAlive()) return;
+        // Never stomp another open container (chest/crafting/...): the
+        // backpack only opens from no menu (or refreshes its own).
+        if (player.containerMenu != player.inventoryMenu
+                && !(player.containerMenu instanceof BackpackMenu)) return;
         NetworkHooks.openScreen(player, new MenuProvider() {
             @Override public Component getDisplayName() {
                 return Component.translatable("screen.puzzlebackpack.backpack");
@@ -98,14 +106,45 @@ public final class ServerActions {
             new java.util.concurrent.ConcurrentHashMap<>();
     private static final java.util.Map<UUID, Long> LAST_ACTION =
             new java.util.concurrent.ConcurrentHashMap<>();
+    /** Tick (player.tickCount) of the last rate-limit-dropped action:
+     *  the client still needs a correction sync for the dropped action,
+     *  but coalesced -- flushed from the player tick once drops stop,
+     *  so a flood cannot force a full-NBT sync per packet. */
+    private static final java.util.Map<UUID, Integer> PENDING_CORRECTION =
+            new java.util.concurrent.ConcurrentHashMap<>();
 
     /** Forget per-player rate-limit state on logout. */
     public static void onLogout(ServerPlayer player) {
         LAST_SYNC_REQUEST.remove(player.getUUID());
         LAST_ACTION.remove(player.getUUID());
+        PENDING_CORRECTION.remove(player.getUUID());
+    }
+
+    /** Send the coalesced correction sync for rate-limit-dropped actions. */
+    public static void flushCorrectionSync(ServerPlayer player) {
+        Integer droppedAt = PENDING_CORRECTION.get(player.getUUID());
+        if (droppedAt == null) return;
+        int age = player.tickCount - droppedAt;
+        // age < 0: tickCount reset by respawn -- flush instead of waiting.
+        if (age >= 0 && age < 5) return; // still flooding/recent
+        PENDING_CORRECTION.remove(player.getUUID());
+        ModNetwork.sync(player);
     }
 
     public static void handle(ServerPlayer player, ActionPacket p) {
+        try {
+            handleInner(player, p);
+        } catch (Throwable t) {
+            // A malformed/hostile packet must never kill the handler or
+            // leave the client desynced: log it and push a correction.
+            PuzzleBackpackMod.LOGGER.error(
+                    "Puzzle backpack action {} from {} failed",
+                    p == null ? null : p.action, player.getGameProfile().getName(), t);
+            try { ModNetwork.sync(player); } catch (Throwable ignored) { }
+        }
+    }
+
+    private static void handleInner(ServerPlayer player, ActionPacket p) {
         // Survival-only mod: creative/spectator clients cannot edit state
         // (sync requests still answered so HUD state stays consistent).
         if ((player.isCreative() || player.isSpectator() || !player.isAlive())
@@ -119,7 +158,12 @@ public final class ServerActions {
         if (p.action != ModNetwork.Action.REQUEST_SYNC) {
             long now0 = player.level().getGameTime();
             Long last0 = LAST_ACTION.get(player.getUUID());
-            if (last0 != null && now0 - last0 < 1) return;
+            if (last0 != null && now0 - last0 < 1) {
+                // Dropped, but the client may have predicted it: mark a
+                // correction sync (coalesced, flushed on the player tick).
+                PENDING_CORRECTION.put(player.getUUID(), player.tickCount);
+                return;
+            }
             LAST_ACTION.put(player.getUUID(), now0);
         }
         // Grid/pouch/tray edits are only legitimate with the menu open;
@@ -130,14 +174,22 @@ public final class ServerActions {
                  BUILDING_CLICK -> true;
             default -> false;
         };
-        if (menuAction && !(player.containerMenu instanceof BackpackMenu)) {
+        if (menuAction && (!(player.containerMenu instanceof BackpackMenu menu)
+                || !menu.stillValid(player))) {
             ModNetwork.sync(player);
             return;
         }
         boolean changed = false;
         switch (p.action) {
             case OPEN_BACKPACK -> {
-                if (!(player.containerMenu instanceof BackpackMenu)) openBackpack(player);
+                if (player.containerMenu instanceof BackpackMenu) {
+                    ModNetwork.sync(player);
+                } else if (player.containerMenu != player.inventoryMenu) {
+                    // Another container is open: refuse to stomp it.
+                    ModNetwork.sync(player);
+                } else {
+                    openBackpack(player);
+                }
                 return;
             }
             case REQUEST_SYNC -> {
@@ -251,21 +303,28 @@ public final class ServerActions {
         if (piece.kind == PieceKind.PUZZLE
                 && d.unlockedCount() < Core.GRID_CELLS) return false;
         String itemId = piece.itemId;
-        if (itemId == null || itemId.isEmpty()) {
-            itemId = PieceItems.idOf(PieceItems.iconStack(piece));
-        }
+        // No source item recorded (or it no longer exists): refuse.
+        // Falling back to the kind's icon would conjure an item from
+        // nothing (e.g. a split puzzle half becoming a puzzle piece item).
+        if (itemId == null || itemId.isEmpty()) return false;
         ItemStack stack = PieceItems.stackOf(itemId, 1);
         if (stack.isEmpty()) return false;
         int count = piece.kind == PieceKind.MATERIAL ? Math.max(1, piece.count) : 1;
+        // Snapshot pouch counts so the tool mode is written to the slot
+        // the item actually landed in, not the first same-looking slot.
+        int[] before = new int[d.pouch.length];
+        for (int i = 0; i < d.pouch.length; i++)
+            before[i] = d.pouch[i].empty() ? 0 : d.pouch[i].count;
         int remainder = d.pouchAdd(itemId, count, stack.getMaxStackSize(),
                 piece.isTool() ? piece.durability : -1, piece.tag);
         if (remainder <= 0 && piece.isTool()) {
-            for (PouchSlot s : d.pouch)
-                if (!s.empty() && s.itemId.equals(itemId)
-                        && s.durability == piece.durability) {
+            for (int i = 0; i < d.pouch.length; i++) {
+                PouchSlot s = d.pouch[i];
+                if (!s.empty() && s.itemId.equals(itemId) && s.count > before[i]) {
                     s.mode = piece.mode.name();
                     break;
                 }
+            }
         }
         if (remainder <= 0) {
             d.pieces.remove(piece);
@@ -326,7 +385,7 @@ public final class ServerActions {
         if (piece != null) {
             if (piece.kind == PieceKind.MATERIAL) {
                 // One cell, stacked count (e.g. coal x46).
-                d.addMaterialCount(piece.material, itemId, slot.count);
+                d.addMaterialCount(piece.material, itemId, slot.count, slot.tag == null ? "" : slot.tag);
                 slot.clear();
             } else {
                 piece.tag = slot.tag == null ? "" : slot.tag;
@@ -345,7 +404,18 @@ public final class ServerActions {
 
         if (PieceItems.isBlockItem(itemId)) {
             int before = slot.count;
-            int remainder = d.buildingAdd(itemId, slot.count, slot.tag);
+            // Clamp to the item's own stack size (signs/banners stack to
+            // 16): the building slot must never hold more than one stack.
+            int maxStack = Math.max(1, stack.getMaxStackSize());
+            boolean sameBuilding = d.buildingCount > 0
+                    && d.buildingItemId.equals(itemId)
+                    && (slot.tag == null ? "" : slot.tag)
+                            .equals(d.buildingTag == null ? "" : d.buildingTag);
+            int room = d.buildingCount <= 0 ? maxStack
+                    : sameBuilding ? Math.max(0, maxStack - d.buildingCount) : 0;
+            int offer = Math.min(before, room);
+            int remainder = offer <= 0 ? before
+                    : before - (offer - d.buildingAdd(itemId, offer, slot.tag, maxStack));
             slot.count = remainder;
             if (slot.count <= 0) slot.clear();
             return remainder < before;

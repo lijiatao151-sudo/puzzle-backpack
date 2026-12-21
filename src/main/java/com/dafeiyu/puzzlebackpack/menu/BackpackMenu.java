@@ -4,6 +4,8 @@ import com.dafeiyu.puzzlebackpack.PuzzleBackpackMod;
 import com.dafeiyu.puzzlebackpack.core.Core.BackpackData;
 import com.dafeiyu.puzzlebackpack.server.ServerActions;
 import com.dafeiyu.puzzlebackpack.storage.PlayerData;
+import com.mojang.datafixers.util.Pair;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.Container;
 import net.minecraft.world.entity.EquipmentSlot;
@@ -39,14 +41,23 @@ public class BackpackMenu extends AbstractContainerMenu {
         super(PuzzleBackpackMod.BACKPACK_MENU.get(), id);
         this.player = inv.player;
         EquipmentSlot[] armor = {EquipmentSlot.HEAD, EquipmentSlot.CHEST, EquipmentSlot.LEGS, EquipmentSlot.FEET};
+        ResourceLocation[] armorIcons = {InventoryMenu.EMPTY_ARMOR_SLOT_HELMET,
+                InventoryMenu.EMPTY_ARMOR_SLOT_CHESTPLATE,
+                InventoryMenu.EMPTY_ARMOR_SLOT_LEGGINGS,
+                InventoryMenu.EMPTY_ARMOR_SLOT_BOOTS};
         for (int i = 0; i < 4; i++) {
             final EquipmentSlot slotType = armor[i];
+            final ResourceLocation armorIcon = armorIcons[i];
             addSlot(new Slot(inv, 39 - i, 8, 10 + i * 18) {
                 @Override public boolean mayPlace(ItemStack stack) {
                     if (stack.getItem() instanceof ArmorItem a) return a.getEquipmentSlot() == slotType;
                     return slotType == EquipmentSlot.CHEST && stack.getItem() instanceof ElytraItem;
                 }
                 @Override public int getMaxStackSize() { return 1; }
+                /** Vanilla armour silhouette while the slot is empty. */
+                @Override public Pair<ResourceLocation, ResourceLocation> getNoItemIcon() {
+                    return Pair.of(InventoryMenu.BLOCK_ATLAS, armorIcon);
+                }
             });
         }
         addSlot(new Slot(inv, 40, 96, 58)); // offhand

@@ -111,7 +111,103 @@ class DataNbtTest {
         BackpackData d = DataNbt.read(t);
         assertEquals(27, d.unlockedCount());
         assertEquals(10, d.speedBonusPercent, "old +50% stacks become +5% each");
-        assertTrue((d.autoTargetMask & Core.TARGET_PET) != 0,
-                "corrected pet default applied to old saves");
+        assertEquals(0, d.autoTargetMask & Core.TARGET_PET,
+                "stored mask respected: pet off stays off in old saves");
+        // only a save with no TargetMask at all gets the default (pet on)
+        CompoundTag noMask = new CompoundTag();
+        noMask.putInt("Version", 2);
+        noMask.putBoolean("Initialized", true);
+        noMask.putInt("Stage", 2);
+        BackpackData e = DataNbt.read(noMask);
+        assertEquals(Core.DEFAULT_TARGET_MASK, e.autoTargetMask);
+        assertTrue((e.autoTargetMask & Core.TARGET_PET) != 0, "missing mask defaults pet on");
+    }
+
+    @Test void rerollExcludedRoundTripsAndOldSaveDefaultsEmpty() {
+        BackpackData d = BackpackData.createStarter(7);
+        d.rerollExcluded = java.util.List.of(
+                UpgradeCard.BACKPACK, UpgradeCard.GEAR, UpgradeCard.MIRROR);
+        BackpackData e = DataNbt.read(DataNbt.write(d));
+        assertEquals(d.rerollExcluded, e.rerollExcluded);
+        // old save without the key: no exclusion, not a crash
+        CompoundTag old = DataNbt.write(BackpackData.createStarter(7));
+        assertFalse(old.contains("RerollExcluded"));
+        assertNull(DataNbt.read(old).rerollExcluded);
+    }
+
+    @Test void longTagsSurviveUpToCap() {
+        BackpackData d = BackpackData.createStarter(7);
+        String bigTag = "{x:\"" + "a".repeat(20000) + "\"}"; // >8192, <32767
+        Piece sword = d.gridPieces().stream().filter(p -> p.kind == PieceKind.SWORD)
+                .findFirst().orElseThrow();
+        sword.tag = bigTag;
+        d.buildingAdd("minecraft:shulker_box", 1, bigTag);
+        BackpackData e = DataNbt.read(DataNbt.write(d));
+        Piece readSword = e.gridPieces().stream().filter(p -> p.kind == PieceKind.SWORD)
+                .findFirst().orElseThrow();
+        assertEquals(bigTag, readSword.tag, "20k tag no longer dropped at 8192");
+        assertEquals(bigTag, e.buildingTag);
+        // over the cap: write keeps the original string (not silently
+        // dropped/truncated), read refuses it instead of applying it
+        String hugeTag = "{x:\"" + "a".repeat(40000) + "\"}";
+        sword.tag = hugeTag;
+        CompoundTag written = DataNbt.write(d);
+        String stored = written.getList("Pieces", net.minecraft.nbt.Tag.TAG_COMPOUND)
+                .getCompound(0).getString("Tag");
+        assertEquals(hugeTag, stored, "write preserves over-cap tag verbatim");
+        Piece readHuge = DataNbt.read(written).pieces.get(0);
+        assertEquals("", readHuge.tag, "over-cap tag refused on read");
+    }
+
+    @Test void xpReadClampedBelowThreshold() {
+        CompoundTag t = new CompoundTag();
+        t.putInt("Version", 3);
+        t.putBoolean("Initialized", true);
+        t.putInt("Level", 1);
+        t.putInt("Xp", 1000000);
+        BackpackData d = DataNbt.read(t);
+        assertEquals(19, d.xp, "xp clamped below the 20 threshold, as Core enforces");
+    }
+
+    @Test void pieceOverflowAndUnknownKindAreLogged() {
+        CompoundTag t = new CompoundTag();
+        t.putInt("Version", 3);
+        t.putBoolean("Initialized", true);
+        t.putLong("UnlockedMask", BackpackData.createStarter(1).unlockedMask());
+        ListTag pieces = new ListTag();
+        for (int i = 0; i < 513; i++) {
+            CompoundTag p = new CompoundTag();
+            p.putInt("Id", i + 1);
+            p.putString("Kind", i == 0 ? "NOT_A_KIND" : "GEAR");
+            pieces.add(p);
+        }
+        t.put("Pieces", pieces);
+        java.io.PrintStream origErr = System.err;
+        java.io.ByteArrayOutputStream captured = new java.io.ByteArrayOutputStream();
+        BackpackData d;
+        try {
+            System.setErr(new java.io.PrintStream(captured));
+            d = DataNbt.read(t);
+        } finally { System.setErr(origErr); }
+        assertEquals(511, d.pieces.size(), "512 cap minus the unknown-kind piece");
+        String log = captured.toString();
+        assertTrue(log.contains("512"), "overflow logged, not silent: " + log);
+        assertTrue(log.contains("NOT_A_KIND"), "unknown kind logged, not silent: " + log);
+    }
+
+    @Test void buildingCountClampedAndEmptyItemCleared() {
+        CompoundTag t = new CompoundTag();
+        t.putInt("Version", 3);
+        t.putBoolean("Initialized", true);
+        t.putString("BuildingItem", "minecraft:cobblestone");
+        t.putInt("BuildingCount", 999);
+        BackpackData d = DataNbt.read(t);
+        assertTrue(d.buildingCount <= Core.BUILDING_MAX);
+        // count without an item is corrupt: cleared, not kept as phantom blocks
+        t.putString("BuildingItem", "");
+        t.putInt("BuildingCount", 10);
+        BackpackData e = DataNbt.read(t);
+        assertEquals(0, e.buildingCount);
+        assertEquals("", e.buildingItemId);
     }
 }

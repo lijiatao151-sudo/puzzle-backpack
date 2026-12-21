@@ -408,6 +408,15 @@ public final class Core {
          * occupying 12 of 15 cells so the player can rearrange. The wooden
          * shovel starts in the tray (grid tools alone would fill the board);
          * materials are in the tray too; the puzzle tray starts empty (video).
+         * <pre>
+         *   y=1: sword gear  pick  pick  pick
+         *   y=2: sword axe   bread pick  .
+         *   y=3: axe   axe   bread .     .
+         * </pre>
+         * The gear is sandwiched left/right between sword and pickaxe, so
+         * either tool triggering cuts the other's cooldown from the start.
+         * The 3 free cells (6,2)(5,3)(6,3) form the shovel's L-tromino
+         * (rotation 1 at (5,2)), so the tray shovel drops straight in.
          */
         public static BackpackData createStarter(long seed) {
             BackpackData d = new BackpackData();
@@ -415,14 +424,13 @@ public final class Core {
             d.offerSeed = seed;
             d.unlockStarterShape();
             Piece sword = d.add(PieceKind.SWORD, true, 2, 1, 0); sword.itemId = "minecraft:wooden_sword";
-            Piece axe = d.add(PieceKind.AXE, true, 3, 1, 0); axe.itemId = "minecraft:wooden_axe";
+            d.add(PieceKind.GEAR, true, 3, 1, 0); // between sword (left) and pickaxe (right)
             Piece pick = d.add(PieceKind.PICKAXE, true, 4, 1, 0); pick.itemId = "minecraft:wooden_pickaxe";
-            Piece bread = d.add(PieceKind.FOOD, true, 2, 3, 0);
+            Piece axe = d.add(PieceKind.AXE, true, 2, 2, 3); axe.itemId = "minecraft:wooden_axe";
+            Piece bread = d.add(PieceKind.FOOD, true, 4, 2, 0);
             bread.itemId = "minecraft:bread";
-            Piece bread2 = d.add(PieceKind.FOOD, true, 3, 3, 0);
+            Piece bread2 = d.add(PieceKind.FOOD, true, 4, 3, 0);
             bread2.itemId = "minecraft:bread";
-            d.add(PieceKind.GEAR, true, 6, 1, 0); // right of the pickaxe (side gear)
-            // free cells (6,2)(4,3)(5,3)(6,3): shovel L-tromino fits at right
             // tray first entry: shovel, then materials + a 2-cell puzzle piece
             Piece shovel = d.add(PieceKind.SHOVEL, false, -1, -1, 0);
             shovel.itemId = "minecraft:wooden_shovel";
@@ -549,9 +557,21 @@ public final class Core {
          * it sits, otherwise a new tray piece is created.
          */
         public Piece addMaterialCount(Material material, String itemId, int count) {
+            return addMaterialCount(material, itemId, count, "");
+        }
+
+        /**
+         * Tag-aware merge: only pieces whose item NBT is exactly equal
+         * merge, so a tagged stack never silently loses its tag (or
+         * contaminates an untagged stack). Different tags of the same
+         * material sit as separate pieces.
+         */
+        public Piece addMaterialCount(Material material, String itemId, int count, String tag) {
             if (count <= 0 || material == null || material == Material.NONE) return null;
+            String wantTag = tag == null ? "" : tag;
             for (Piece p : pieces) {
-                if (p.kind == PieceKind.MATERIAL && p.material == material) {
+                if (p.kind == PieceKind.MATERIAL && p.material == material
+                        && wantTag.equals(p.tag == null ? "" : p.tag)) {
                     // Coal and charcoal are one material gain; merge them.
                     p.count = (int) Math.min(999999L, (long) p.count + count);
                     return p;
@@ -559,6 +579,7 @@ public final class Core {
             }
             Piece p = add(PieceKind.MATERIAL, false, -1, -1, 0);
             p.material = material; p.itemId = itemId; p.count = Math.max(1, count);
+            p.tag = wantTag;
             return p;
         }
 
@@ -578,7 +599,11 @@ public final class Core {
                 if (pendingUpgrades < 10000) pendingUpgrades++;
                 gained++;
             }
-            xp = (int) Math.min(total, Integer.MAX_VALUE - 1L);
+            // Cap leftover xp below the next threshold (and at the same
+            // 1,000,000 ceiling DataNbt clamps to): at max level a huge
+            // orb must not bank an astronomical xp balance.
+            long cap = Math.min(1000000L, (long) xpForNextLevel() - 1);
+            xp = (int) Math.max(0, Math.min(total, cap));
             return gained;
         }
 
@@ -590,6 +615,8 @@ public final class Core {
                 case VITALITY -> !vitalityAtCap();
                 case KILLING -> level >= KILLING_MIN_LEVEL && killingStacks < 5;
                 case FRUGAL -> frugalPercent < 80;
+                // Cooldown floor is 4 ticks; beyond +300% loop speed is dead.
+                case LOOP_SPEED, LOOP_SPEED_8 -> speedBonusPercent < 300;
                 // Repair is a dead card when nothing is damaged.
                 case REPAIR -> pieces.stream().anyMatch(
                         pc -> pc.isTool() && pc.durability < pc.maxDurability);
@@ -619,6 +646,15 @@ public final class Core {
             for (UpgradeCard c : pool) {
                 if (out.size() >= 3) break;
                 if (!out.contains(c)) out.add(c);
+            }
+            // +5% and +8% never share a screen (+5% would be dominated).
+            if (out.contains(UpgradeCard.LOOP_SPEED)
+                    && out.contains(UpgradeCard.LOOP_SPEED_8)) {
+                out.remove(UpgradeCard.LOOP_SPEED);
+                for (UpgradeCard c : pool) {
+                    if (out.size() >= 3) break;
+                    if (!out.contains(c) && c != UpgradeCard.LOOP_SPEED) out.add(c);
+                }
             }
             issuedOffer = new ArrayList<>(out);
             issuedOfferCount = offerCount;
@@ -660,6 +696,11 @@ public final class Core {
                 case HARVEST -> harvestBonus += 1;
                 case FRUGAL -> frugalPercent = Math.min(80, frugalPercent + 20);
             }
+            // Pre-issue the next offer now (after the card's effect, so
+            // pool availability is current): the snapshot synced to the
+            // client is then exactly what the server will honour, instead
+            // of each side generating its own group on next open.
+            if (pendingUpgrades > 0) upgradeChoices();
             return true;
         }
 
@@ -673,6 +714,10 @@ public final class Core {
             rerollExcluded = previous;
             issuedOffer = null;
             offerCount++;
+            // Pre-issue the rerolled group immediately (consumes
+            // rerollExcluded) so the synced snapshot and the server's
+            // honoured offer are the same three cards.
+            upgradeChoices();
             return true;
         }
 
@@ -753,11 +798,21 @@ public final class Core {
             return buildingAdd(itemId, count, "");
         }
         public int buildingAdd(String itemId, int count, String tag) {
+            return buildingAdd(itemId, count, tag, BUILDING_MAX);
+        }
+        /**
+         * Max-stack-aware add: items stacking below 64 (e.g. banners)
+         * must not fill the slot past their own stack size, or the
+         * excess would be clamped away on next load (DataNbt enforces
+         * the same cap). Callers with item info should pass maxStack.
+         */
+        public int buildingAdd(String itemId, int count, String tag, int maxStack) {
             if (itemId == null || itemId.isEmpty() || count <= 0) return Math.max(0, count);
             String want = tag == null ? "" : tag;
             if (buildingCount > 0 && (!buildingItemId.equals(itemId)
                     || !want.equals(buildingTag == null ? "" : buildingTag))) return count;
-            int put = Math.min(count, BUILDING_MAX - buildingCount);
+            int cap = Math.min(BUILDING_MAX, maxStack > 0 ? maxStack : BUILDING_MAX);
+            int put = Math.min(count, Math.max(0, cap - buildingCount));
             if (put > 0) { buildingItemId = itemId; buildingCount += put; buildingTag = want; }
             return count - put;
         }
@@ -953,7 +1008,10 @@ public final class Core {
                 for (Piece h : pieces) {
                     if (h.kind != PieceKind.HOURGLASS || !h.inGrid) continue;
                     if (occ == null) occ = occupancyMap();
-                    for (Piece p : neighbouringTools(h, occ)) p.cooldown = 0;
+                    // Disabled / broken tools are out of the loop: the
+                    // hourglass must not refresh (or revive) them.
+                    for (Piece p : neighbouringTools(h, occ))
+                        if (p.mode != ToolMode.DISABLED && !p.broken()) p.cooldown = 0;
                 }
             }
         }

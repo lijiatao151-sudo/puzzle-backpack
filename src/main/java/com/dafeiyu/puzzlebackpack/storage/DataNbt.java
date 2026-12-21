@@ -13,12 +13,55 @@ import java.util.List;
  * v3: unlocked-cell bitmask on the 9x6 board, tray puzzle pieces, tool
  * modes, material counts, expansion pity, killing stacks.
  * v2 (rectangle stage) and v1 (capacity number) saves are folded into an
- * unlocked-cell count; old +50% loop-speed stacks become +5% stacks and
- * the pet target default is switched on.
+ * unlocked-cell count; old +50% loop-speed stacks become +5% stacks. A
+ * stored target mask is respected as-is; only a missing one defaults
+ * (pet on, player off).
  */
 public final class DataNbt {
     public static final int VERSION = 3;
+    /**
+     * Max serialized item-NBT length accepted on read. Write keeps the
+     * original string even past this cap (never silently dropped or
+     * truncated into unparseable SNBT); read refuses over-cap tags with
+     * a log line instead of applying a corrupt/oversized one.
+     */
+    public static final int TAG_MAX_LENGTH = 32767;
     private DataNbt() {}
+
+    private static void putTag(CompoundTag t, String key, String tag) {
+        if (tag != null && !tag.isEmpty()) t.putString(key, tag); //原文保留,见 TAG_MAX_LENGTH
+    }
+
+    private static String readTag(String tag, String what) {
+        if (tag == null || tag.isEmpty()) return "";
+        if (tag.length() > TAG_MAX_LENGTH) {
+            System.err.println("[puzzlebackpack] dropping oversized " + what
+                    + " tag (" + tag.length() + " chars > " + TAG_MAX_LENGTH + ")");
+            return "";
+        }
+        return tag;
+    }
+
+    /** Item max stack via the registry; 64 when unavailable (tests/corrupt id). */
+    private static int maxStackOf(String itemId) {
+        try {
+            int max = com.dafeiyu.puzzlebackpack.util.PieceItems
+                    .stackOf(itemId, 1).getMaxStackSize();
+            return max > 0 ? max : 64;
+        } catch (Throwable e) { return 64; } // registries not bootstrapped (tests)
+    }
+
+    private static List<UpgradeCard> readCards(CompoundTag t, String key) {
+        List<UpgradeCard> cards = new ArrayList<>();
+        if (!t.contains(key)) return cards;
+        for (int ord : t.getIntArray(key)) {
+            if (ord >= 0 && ord < UpgradeCard.values().length
+                    && !cards.contains(UpgradeCard.values()[ord])
+                    && cards.size() < 3)
+                cards.add(UpgradeCard.values()[ord]);
+        }
+        return cards;
+    }
 
     public static CompoundTag write(BackpackData d) {
         CompoundTag t = new CompoundTag();
@@ -47,10 +90,17 @@ public final class DataNbt {
             int[] cards = d.issuedOffer.stream().mapToInt(Enum::ordinal).toArray();
             t.putIntArray("OfferCards", cards);
         }
+        // Persist the reroll exclusion too: if the save/sync happens
+        // before the next offer is issued, the excluded group must not
+        // come straight back after relog. Old saves lack the key and
+        // read back as no exclusion.
+        if (d.rerollExcluded != null && !d.rerollExcluded.isEmpty()) {
+            int[] cards = d.rerollExcluded.stream().mapToInt(Enum::ordinal).toArray();
+            t.putIntArray("RerollExcluded", cards);
+        }
         t.putLong("TickCounter", d.tickCounter);
         t.putString("BuildingItem", d.buildingItemId);
-        if (d.buildingTag != null && !d.buildingTag.isEmpty())
-            t.putString("BuildingTag", d.buildingTag);
+        putTag(t, "BuildingTag", d.buildingTag);
         t.putInt("BuildingCount", d.buildingCount);
         t.putLong("Kills", d.totalKills);
         t.putLong("Blocks", d.totalBlocks);
@@ -73,7 +123,7 @@ public final class DataNbt {
             pt.putInt("Nutrition", p.nutrition);
             pt.putFloat("Saturation", p.saturation);
             pt.putString("Item", p.itemId == null ? "" : p.itemId);
-            if (p.tag != null && !p.tag.isEmpty()) pt.putString("Tag", p.tag);
+            putTag(pt, "Tag", p.tag);
             pieces.add(pt);
         }
         t.put("Pieces", pieces);
@@ -84,7 +134,7 @@ public final class DataNbt {
             st.putString("Item", s.itemId);
             st.putInt("Count", s.count);
             st.putInt("Dur", s.durability);
-            if (s.tag != null && !s.tag.isEmpty()) st.putString("Tag", s.tag);
+            putTag(st, "Tag", s.tag);
             if (s.mode != null && !s.mode.isEmpty()) st.putString("Mode", s.mode);
             pouch.add(st);
         }
@@ -98,7 +148,10 @@ public final class DataNbt {
         int version = t.getInt("Version");
         d.initialized = t.getBoolean("Initialized");
         d.level = Math.max(1, Math.min(10000, t.getInt("Level")));
-        d.xp = Math.max(0, Math.min(1000000, t.getInt("Xp")));
+        // Same ceiling Core.addExperienceFromOrb enforces: below the
+        // next threshold and at most 1,000,000, even at max level.
+        d.xp = Math.max(0, Math.min(
+                Math.min(1000000, d.xpForNextLevel() - 1), t.getInt("Xp")));
         d.pendingUpgrades = Math.max(0, Math.min(10000, t.getInt("Pending")));
         // Unlocked cells: v3 bitmask, v2 rectangle stage, v1 capacity count.
         if (version >= 3 && t.contains("UnlockedMask")) {
@@ -137,46 +190,55 @@ public final class DataNbt {
         d.killingStacks = Math.max(0, Math.min(5, t.getInt("Killing")));
         int rawMask = t.contains("TargetMask") ? t.getInt("TargetMask") : Core.DEFAULT_TARGET_MASK;
         // Corrupt all-bits mask must not enable attacking players.
+        // A stored mask is respected as-is (incl. pre-v3 saves where the
+        // player turned pets off); only a missing TargetMask gets the
+        // default (pet on, player off) via rawMask above.
         d.autoTargetMask = rawMask == -1 || rawMask == Core.ALL_TARGET_BITS
                 && t.getInt("Version") < 3
                 ? Core.DEFAULT_TARGET_MASK : Core.sanitizeTargetMask(rawMask);
-        if (version < 3) d.autoTargetMask |= Core.TARGET_PET; // corrected default
         d.buildingMode = t.getBoolean("BuildingMode");
         d.nextPieceId = Math.max(1, Math.min(1000000, t.getInt("NextPieceId")));
         d.offerSeed = t.getLong("OfferSeed");
         d.offerCount = Math.max(0, t.getInt("OfferCount"));
         d.choicesSinceExpansion = Math.max(0, Math.min(2, t.getInt("Pity")));
-        if (t.contains("OfferCards")) {
-            List<UpgradeCard> issued = new ArrayList<>();
-            for (int ord : t.getIntArray("OfferCards")) {
-                if (ord >= 0 && ord < UpgradeCard.values().length
-                        && !issued.contains(UpgradeCard.values()[ord])
-                        && issued.size() < 3)
-                    issued.add(UpgradeCard.values()[ord]);
-            }
-            if (!issued.isEmpty()) {
-                d.issuedOffer = issued;
-                d.issuedOfferCount = d.offerCount;
-            }
+        List<UpgradeCard> issued = readCards(t, "OfferCards");
+        if (!issued.isEmpty()) {
+            d.issuedOffer = issued;
+            d.issuedOfferCount = d.offerCount;
         }
+        // Missing in old saves: stays null (no exclusion), as before.
+        List<UpgradeCard> excluded = readCards(t, "RerollExcluded");
+        d.rerollExcluded = excluded.isEmpty() ? null : excluded;
         d.tickCounter = Math.max(0, t.getLong("TickCounter"));
         d.buildingItemId = t.getString("BuildingItem");
-        d.buildingCount = Math.max(0, Math.min(Core.BUILDING_MAX, t.getInt("BuildingCount")));
-        String btag = t.getString("BuildingTag");
-        d.buildingTag = btag.length() <= 8192 ? btag : "";
+        // Cap by the item's own max stack too (e.g. 16-stack blocks),
+        // not just the slot size, matching Core.buildingAdd.
+        int buildingCap = Math.min(Core.BUILDING_MAX, maxStackOf(d.buildingItemId));
+        d.buildingCount = Math.max(0, Math.min(buildingCap, t.getInt("BuildingCount")));
+        d.buildingTag = readTag(t.getString("BuildingTag"), "building");
         // Tagged (e.g. shulker) building items must never stack-duplicate.
         if (!d.buildingTag.isEmpty() && d.buildingCount > 1) d.buildingCount = 1;
-        if (d.buildingCount == 0) { d.buildingItemId = ""; d.buildingTag = ""; }
+        if (d.buildingCount == 0 || d.buildingItemId.isEmpty()) {
+            d.buildingCount = 0; d.buildingItemId = ""; d.buildingTag = "";
+        }
         d.totalKills = Math.max(0, t.getLong("Kills"));
         d.totalBlocks = Math.max(0, t.getLong("Blocks"));
         d.totalEaten = Math.max(0, t.getLong("Eaten"));
 
         ListTag pieces = t.getList("Pieces", Tag.TAG_COMPOUND);
+        if (pieces.size() > 512)
+            System.err.println("[puzzlebackpack] Pieces list has " + pieces.size()
+                    + " entries, dropping " + (pieces.size() - 512) + " past the 512 cap");
         for (int i = 0; i < Math.min(pieces.size(), 512); i++) {
             CompoundTag pt = pieces.getCompound(i);
             Piece p = new Piece();
             p.id = pt.getInt("Id");
-            try { p.kind = PieceKind.valueOf(pt.getString("Kind")); } catch (Exception e) { continue; }
+            try { p.kind = PieceKind.valueOf(pt.getString("Kind")); }
+            catch (Exception e) {
+                System.err.println("[puzzlebackpack] dropping piece #" + i
+                        + " with unknown Kind '" + pt.getString("Kind") + "'");
+                continue;
+            }
             try { p.tier = ToolTier.valueOf(pt.getString("Tier")); } catch (Exception e) { p.tier = ToolTier.WOOD; }
             try { p.material = Material.valueOf(pt.getString("Material")); } catch (Exception e) { p.material = Material.NONE; }
             try { p.mode = ToolMode.valueOf(pt.getString("Mode")); } catch (Exception e) { p.mode = ToolMode.MANUAL; } // corrupt mode: safe default
@@ -196,8 +258,7 @@ public final class DataNbt {
             float sat = pt.contains("Saturation") ? pt.getFloat("Saturation") : 6.0f;
             p.saturation = Float.isFinite(sat) ? Math.max(0f, Math.min(100f, sat)) : 6.0f;
             p.itemId = pt.getString("Item");
-            String ptag = pt.getString("Tag");
-            p.tag = ptag.length() <= 8192 ? ptag : "";
+            p.tag = readTag(pt.getString("Tag"), "piece");
             // Duplicate ids (corrupt/merged saves) get fresh ids so byId stays unambiguous.
             if (p.id <= 0 || d.byId(p.id) != null) p.id = d.nextPieceId;
             // Pieces that no longer fit after migration go back to the tray.
@@ -210,18 +271,12 @@ public final class DataNbt {
         for (int i = 0; i < Math.min(pouch.size(), Core.POUCH_SLOTS); i++) {
             CompoundTag st = pouch.getCompound(i);
             d.pouch[i].itemId = st.getString("Item");
-            int maxStack;
-            try {
-                maxStack = com.dafeiyu.puzzlebackpack.util.PieceItems
-                        .stackOf(d.pouch[i].itemId, 1).getMaxStackSize();
-            } catch (Throwable e) { maxStack = 64; } // registries not bootstrapped (tests)
             d.pouch[i].count = Math.max(0, Math.min(
-                    maxStack > 0 ? maxStack : 64, st.getInt("Count")));
+                    maxStackOf(d.pouch[i].itemId), st.getInt("Count")));
             int dur = st.contains("Dur") ? st.getInt("Dur") : -1;
             d.pouch[i].durability = dur < 0 ? -1 : Math.min(1000000, dur);
             d.pouch[i].mode = st.getString("Mode");
-            String stag = st.getString("Tag");
-            d.pouch[i].tag = stag.length() <= 8192 ? stag : "";
+            d.pouch[i].tag = readTag(st.getString("Tag"), "pouch");
             if (d.pouch[i].count <= 0 || d.pouch[i].itemId.isEmpty()) d.pouch[i].clear();
         }
         return d;

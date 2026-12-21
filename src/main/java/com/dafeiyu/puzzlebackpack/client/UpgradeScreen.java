@@ -102,14 +102,19 @@ public class UpgradeScreen extends Screen {
         g.drawString(font, title, width / 2 - font.width(title) / 2, y + 8, 0xFFFFFFFF, true);
         boolean expansionAvailable = d.unlockedCount() + d.trayPuzzleCells()
                 < com.dafeiyu.puzzlebackpack.core.Core.GRID_CELLS;
-        Component subtitle = d.choicesSinceExpansion >= 2 && expansionAvailable
+        boolean pityReady = d.choicesSinceExpansion >= 2 && expansionAvailable;
+        // Pending count and a triggered pity must both show; neither
+        // may overwrite the other.
+        Component subtitle = pityReady && d.pendingUpgrades > 1
+                ? Component.translatable("screen.puzzlebackpack.pity_ready_pending",
+                        d.pendingUpgrades)
+                : pityReady
                 ? Component.translatable("screen.puzzlebackpack.pity_ready")
+                : d.pendingUpgrades > 1
+                ? Component.translatable("screen.puzzlebackpack.pity_pending",
+                        d.pendingUpgrades, d.choicesSinceExpansion)
                 : Component.translatable("screen.puzzlebackpack.pity", d.choicesSinceExpansion);
-        if (d.pendingUpgrades > 1) {
-            subtitle = Component.translatable("screen.puzzlebackpack.pity_pending",
-                    d.pendingUpgrades, d.choicesSinceExpansion);
-        }
-        g.drawString(font, subtitle, width / 2 - font.width(subtitle) / 2, y + 22, 0xFFCCCCCC, true);
+        drawFitCentered(g, subtitle, width / 2, y + 22, W - 8, 0xFFCCCCCC);
 
         List<UpgradeCard> choices = choices(d);
         for (int i = 0; i < choices.size(); i++) {
@@ -138,6 +143,19 @@ public class UpgradeScreen extends Screen {
             Component name = Component.translatable("card.puzzlebackpack." + card.name().toLowerCase());
             g.drawString(font, name, cx + CARD_W / 2 - font.width(name) / 2, cy + 64, UiLayout.TEXT, false);
             Component desc = Component.translatable("card.puzzlebackpack." + card.name().toLowerCase() + ".desc");
+            String current = switch (card) {
+                case LOOP_SPEED, LOOP_SPEED_8 -> "+" + d.speedBonusPercent + "%";
+                case VITALITY -> d.maxHealth() + " HP";
+                case BLADE -> "+" + d.bladeBonus;
+                case MINER -> "+" + d.minerBonus;
+                case HARVEST -> "+" + d.harvestBonus;
+                case FRUGAL -> "-" + d.frugalPercent + "%";
+                case KILLING -> d.killingStacks + "/5";
+                default -> null;
+            };
+            if (current != null)
+                desc = desc.copy().append(" ")
+                        .append(Component.translatable("card.puzzlebackpack.current", current));
             int ly = cy + 80;
             for (var line : font.split(desc, CARD_W - 14)) {
                 g.drawString(font, line, cx + CARD_W / 2 - font.width(line) / 2, ly, 0xFF555555, false);
@@ -156,10 +174,27 @@ public class UpgradeScreen extends Screen {
         g.fill(rx, ry + 21, rx + rw, ry + 22, UiLayout.PANEL_DARK);
         g.renderItem(new ItemStack(Items.GOLD_INGOT), rx + 10, ry + 3);
         Component reroll = Component.translatable("screen.puzzlebackpack.reroll", gold);
-        g.drawString(font, reroll, rx + 32, ry + 7, canReroll ? UiLayout.TEXT : 0xFF555555, false);
+        drawFit(g, reroll, rx + 32, ry + 7, rw - 36,
+                canReroll ? UiLayout.TEXT : 0xFF555555);
 
         Component hint = Component.translatable("screen.puzzlebackpack.upgrade_hint");
         g.drawString(font, hint, width / 2 - font.width(hint) / 2, ry + 28, 0xFFAAAAAA, true);
+    }
+
+    /** Draw text scaled down when it would overflow its box (long locales). */
+    private void drawFit(GuiGraphics g, Component text, int x, int y, int maxW, int color) {
+        int w = font.width(text);
+        if (w <= maxW) { g.drawString(font, text, x, y, color, false); return; }
+        float scale = (float) maxW / w;
+        g.pose().pushPose();
+        g.pose().translate(x, y, 0);
+        g.pose().scale(scale, scale, 1.0f);
+        g.drawString(font, text, 0, 0, color, false);
+        g.pose().popPose();
+    }
+
+    private void drawFitCentered(GuiGraphics g, Component text, int cx, int y, int maxW, int color) {
+        drawFit(g, text, cx - Math.min(font.width(text), maxW) / 2, y, maxW, color);
     }
 
     @Override

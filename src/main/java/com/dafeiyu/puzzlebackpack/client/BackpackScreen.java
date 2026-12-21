@@ -105,12 +105,15 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
         Component gridTitle = Component.translatable("screen.puzzlebackpack.grid_title",
                 d.unlockedCount(), Core.GRID_CELLS);
         drawFit(g, gridTitle, x + 8, ty, 104, UiLayout.TEXT);
-        int barX = x + 116, barW = 40;
+        int barX = x + 116, barW = 32;
         g.fill(barX, ty + 2, barX + barW, ty + 7, 0xFF373737);
         int need = Math.max(1, d.xpForNextLevel());
         float xpFrac = Math.max(0f, Math.min(1f, (float) d.xp / need));
         g.fill(barX, ty + 2, barX + (int) (barW * xpFrac), ty + 7, 0xFF35B6D9); // cyan, video
-        g.drawString(font, "Lv." + d.level, barX + barW + 4, ty, UiLayout.TEXT, false);
+        // Fit inside the left panel even at high level / wide thresholds.
+        drawFit(g, Component.literal("Lv." + d.level + " " + d.xp + "/" + need),
+                barX + barW + 4, ty,
+                UiLayout.LEFT_W - (barX - x) - barW - 8, UiLayout.TEXT);
 
         drawGrid(g, x, y, d);
         drawRightPanel(g, x, y, d);
@@ -123,6 +126,12 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
             g.drawString(font, pending, x + UiLayout.LEFT_W / 2 - font.width(pending) / 2,
                     y + UiLayout.PENDING_Y, 0xFFB03A2E, false);
         }
+    }
+
+    /** Client-side rejection notice on the action bar (no packet sent). */
+    private void notice(String key) {
+        if (minecraft != null && minecraft.player != null)
+            minecraft.player.displayClientMessage(Component.translatable(key), true);
     }
 
     /** Draw text scaled down when it would overflow its box (long locales). */
@@ -226,11 +235,15 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
                 g.fill(cx + 1, cy + 1, cx + UiLayout.CELL - 1, cy + UiLayout.CELL - 1, 0xAA000000);
             }
         }
-        if (p.isTool()) {
+        if (p.isTool() && !cells.isEmpty()) {
+            // Anchor to the first occupied cell: L/T shapes have an empty
+            // bounding-box corner, where the marker would float off-piece.
+            int ax = gx + (px + cells.get(0)[0]) * UiLayout.CELL;
+            int ay = gy + (py + cells.get(0)[1]) * UiLayout.CELL;
             int marker = p.mode == ToolMode.AUTO ? 0xFF3FA33F
                     : p.mode == ToolMode.MANUAL ? 0xFFE0B33C : 0xFF777777;
-            g.fill(bx + 1, by + 1, bx + 5, by + 5, marker);
-            g.drawString(font, p.mode.letter, bx + 6, by + 1, 0xFFFFFFFF, true);
+            g.fill(ax + 1, ay + 1, ax + 5, ay + 5, marker);
+            g.drawString(font, p.mode.letter, ax + 6, ay + 1, 0xFFFFFFFF, true);
         }
         if (p.kind == PieceKind.MATERIAL && p.count > 1) {
             String n = "x" + p.count;
@@ -273,9 +286,9 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
         List<Piece> tray = d.trayPieces();
         int pages = Math.max(1, (tray.size() + UiLayout.TRAY_PER_PAGE - 1) / UiLayout.TRAY_PER_PAGE);
         trayPage = Math.max(0, Math.min(pages - 1, trayPage));
-        g.drawString(font, Component.translatable("screen.puzzlebackpack.tray",
-                        d.trayPuzzlePieces().size()),
-                rx + 8, y + UiLayout.TRAY_Y - 12, UiLayout.TEXT, false);
+        drawFit(g, Component.translatable("screen.puzzlebackpack.tray",
+                        tray.size(), d.trayPuzzlePieces().size()),
+                rx + 8, y + UiLayout.TRAY_Y - 12, UiLayout.RIGHT_W - 32, UiLayout.TEXT);
         g.drawString(font, (trayPage + 1) + "/" + pages,
                 rx + UiLayout.RIGHT_W - 24, y + UiLayout.TRAY_Y - 12, UiLayout.TEXT, false);
         for (int i = 0; i < UiLayout.TRAY_PER_PAGE; i++) {
@@ -299,6 +312,8 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
             } else {
                 ItemStack icon = PieceItems.iconStack(p);
                 g.renderItem(icon, ex + 5, ey + 5);
+                if (p.broken()) // durability 0: icon itself goes black
+                    g.fill(ex + 5, ey + 5, ex + 21, ey + 21, 0xAA000000);
                 String name = icon.getHoverName().getString();
                 if (p.kind == PieceKind.MATERIAL && p.count > 1) name += " x" + p.count;
                 if (p.isTool()) name += " " + p.mode.letter;
@@ -442,7 +457,11 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
             case GEAR -> lines.add(Component.translatable("tooltip.puzzlebackpack.gear"));
             case HOURGLASS -> lines.add(Component.translatable("tooltip.puzzlebackpack.hourglass"));
             case MIRROR -> lines.add(Component.translatable("tooltip.puzzlebackpack.mirror"));
-            case PUZZLE -> lines.add(Component.translatable("tooltip.puzzlebackpack.puzzle", p.puzzleSize));
+            case PUZZLE -> {
+                lines.add(Component.translatable("tooltip.puzzlebackpack.puzzle", p.puzzleSize));
+                if (p.puzzleSize < 2)
+                    lines.add(Component.translatable("screen.puzzlebackpack.hint_split_single"));
+            }
             case FOOD -> lines.add(Component.translatable("tooltip.puzzlebackpack.food"));
         }
         return lines;
@@ -541,11 +560,18 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
             if (button == 1 && trayPiece.kind == PieceKind.PUZZLE) {
                 if (trayPiece.puzzleSize >= 2)
                     ModNetwork.sendAction(new ActionPacket(Action.SPLIT_PUZZLE, trayPiece.id, 0, 0, 0));
+                else
+                    notice("screen.puzzlebackpack.hint_split_single");
             } else if (button == 1 && trayPiece.isTool()) {
                 ModNetwork.sendAction(new ActionPacket(Action.CYCLE_MODE, trayPiece.id, 0, 0, 0));
             } else if (altOrShift && heldPieceId < 0) {
-                // Puzzle pieces only recycle on a full board (server checks).
-                ModNetwork.sendAction(new ActionPacket(Action.PIECE_TO_POUCH, trayPiece.id, 0, 0, 0));
+                // Puzzle pieces only recycle on a full 54/54 board;
+                // intercept here instead of a silent server rejection.
+                if (trayPiece.kind == PieceKind.PUZZLE
+                        && d.unlockedCount() < Core.GRID_CELLS)
+                    notice("screen.puzzlebackpack.hint_alt_puzzle");
+                else
+                    ModNetwork.sendAction(new ActionPacket(Action.PIECE_TO_POUCH, trayPiece.id, 0, 0, 0));
             } else if (heldPieceId < 0 && button == 0) {
                 heldPieceId = trayPiece.id;
                 heldRotation = trayPiece.rotation;
@@ -595,6 +621,10 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
                 if (button == 1 && p.isTool()) {
                     // right-click tool: cycle auto/manual/disabled (never splits)
                     ModNetwork.sendAction(new ActionPacket(Action.CYCLE_MODE, p.id, 0, 0, 0));
+                } else if (p.kind == PieceKind.PUZZLE && (button == 1 || altOrShift)) {
+                    notice(p.puzzleSize < 2
+                            ? "screen.puzzlebackpack.hint_split_single"
+                            : "screen.puzzlebackpack.hint_alt_puzzle");
                 } else if (altOrShift) {
                     ModNetwork.sendAction(new ActionPacket(Action.PIECE_TO_TRAY, p.id, 0, 0, 0));
                 } else if (button == 0) {
