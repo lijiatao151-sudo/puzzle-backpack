@@ -156,4 +156,52 @@ class ServerLogicTest {
         assertTrue(ServerActions.correctionDue(100, 105));
         assertTrue(ServerActions.correctionDue(100000, 3));
     }
+
+    @Test void noticeThrottleSurvivesDimensionClockRegression() {
+        // 自迭代第5批: game time is per-dimension; a stamp from an
+        // older dimension must not suppress pouch-full / dig notices
+        // in a younger one until its clock catches up.
+        assertTrue(Core.noticeDue(null, 100, 40));
+        assertFalse(Core.noticeDue(100L, 100, 40));
+        assertFalse(Core.noticeDue(100L, 139, 40));
+        assertTrue(Core.noticeDue(100L, 140, 40));
+        assertTrue(Core.noticeDue(100000L, 3, 40));
+    }
+
+    @Test void playerDeathDropsNeverRouteToKillerPouch() {
+        // 自迭代第5批: mob drops route to a living killer; player
+        // victims (PvP/suicide) and dead killers never do.
+        assertTrue(Core.routeLivingDrops(false, true));
+        assertFalse(Core.routeLivingDrops(true, true));
+        assertFalse(Core.routeLivingDrops(false, false));
+        assertFalse(Core.routeLivingDrops(true, false));
+    }
+
+    @Test void craftLeftoversDropOnDeathUnlessKeepInventory() {
+        // 自迭代第5批: menu close routes craft leftovers to the
+        // pouch only while alive or under keepInventory.
+        assertTrue(Core.craftLeftoversToPouch(true, false));
+        assertTrue(Core.craftLeftoversToPouch(true, true));
+        assertFalse(Core.craftLeftoversToPouch(false, false));
+        assertTrue(Core.craftLeftoversToPouch(false, true));
+    }
+
+    @Test void orbThresholdsRiseTwentyThirtyForty() {
+        // Hard rule lock: thresholds 20/30/40/+10, 1:1 orb value,
+        // leftover carries into the next level (death never resets:
+        // level/xp persist through the clone NBT copy).
+        BackpackData d = new BackpackData();
+        assertEquals(20, d.xpForNextLevel());
+        assertEquals(0, d.addExperienceFromOrb(19));
+        assertEquals(19, d.xp);
+        assertEquals(1, d.addExperienceFromOrb(1));
+        assertEquals(2, d.level);
+        assertEquals(0, d.xp);
+        assertEquals(30, d.xpForNextLevel());
+        assertEquals(1, d.addExperienceFromOrb(35));
+        assertEquals(3, d.level);
+        assertEquals(5, d.xp);
+        assertEquals(40, d.xpForNextLevel());
+        assertEquals(2, d.pendingUpgrades);
+    }
 }

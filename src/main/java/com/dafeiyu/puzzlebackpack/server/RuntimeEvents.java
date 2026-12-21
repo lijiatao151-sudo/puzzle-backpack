@@ -220,6 +220,13 @@ public class RuntimeEvents {
             clearPlayerTransient(sp);
             ModNetwork.forgetOrbitSignature(sp);
             ServerActions.applyVitality(sp);
+            // Vanilla respawn sets health to the clone's max BEFORE this
+            // event, but attribute modifiers are not copied to the clone,
+            // so that max was the bare 20: with vitality stacks the
+            // player respawned at 20/40. Death respawn is full health;
+            // the End-credits return keeps whatever health it had
+            // (自迭代第5批).
+            if (!e.isEndConquered()) sp.setHealth(sp.getMaxHealth());
             ServerActions.syncAndSave(sp);
         }
     }
@@ -269,6 +276,14 @@ public class RuntimeEvents {
         lastBreak.removeIf(lb -> lb.player.equals(sp.getUUID()));
         nextSwordHitTick.keySet().removeIf(k -> k.attacker().equals(sp.getUUID()));
         clearPendingHits(sp);
+        // Notice throttles and the mining round-robin cursor are keyed
+        // by UUID + dimension game time: left behind they leaked one
+        // entry per player forever and a stale stamp from an older
+        // dimension suppressed notices after respawn/dimension change
+        // (自迭代第5批).
+        lastPouchFullNotice.remove(sp.getUUID());
+        lastDigNotice.remove(sp.getUUID());
+        miningCursor.keySet().removeIf(k -> k.startsWith(sp.getUUID() + ":"));
     }
 
     private void clearPendingHits(ServerPlayer sp) {
@@ -302,6 +317,12 @@ public class RuntimeEvents {
                 || sp.isSpectator() || !sp.isAlive()) return;
         ItemEntity entity = e.getItem();
         ItemStack stack = entity.getItem();
+        // Unroutable (unregistered) items can never enter the pouch:
+        // cancelling here soft-locked them on the ground forever with
+        // a misleading "pouch full" notice. Vanilla pickup + the sweep
+        // leaving them put lets the player at least carry/drop them
+        // (自迭代第5批).
+        if (PieceItems.idOf(stack).isEmpty()) return;
         int before = stack.getCount();
         int remainder = ServerActions.routeStackNoDrop(sp, stack);
         e.setCanceled(true); // never into the vanilla inventory
@@ -310,7 +331,13 @@ public class RuntimeEvents {
         } else {
             stack.setCount(remainder);
             entity.setItem(stack);
-            entity.setPickUpDelay(20);
+            // No pickup delay: it is global to the entity, so a
+            // full-pouch player standing on a drop starved every
+            // other player for 20 ticks at a time, and freeing a
+            // pouch slot still waited out the delay. Vanilla sets
+            // no delay when the inventory is full either; the retry
+            // next tick is a 6-slot scan and the notice is throttled
+            // separately (自迭代第5批).
         }
         // Coalesce like block drops: walking over a pile of item
         // entities fired one full-NBT sync+save per entity in the
@@ -327,9 +354,11 @@ public class RuntimeEvents {
         if (e.isCanceled()) return;
         Entity killer = e.getSource().getEntity();
         if (!(killer instanceof ServerPlayer sp) || fake(sp) || sp.isCreative() || sp.isSpectator()) return;
-        // Suicide must not route your own death drops back into your
-        // pouch (that would be keep-inventory through the back door).
-        if (e.getEntity() == sp) return;
+        // A player victim's death drops stay on the ground (suicide
+        // included): routing them teleported PvP loot into the
+        // killer's pouch. A killer dead in the same tick loots
+        // nothing either (自迭代第5批).
+        if (!Core.routeLivingDrops(e.getEntity() instanceof Player, sp.isAlive())) return;
         Iterator<ItemEntity> it = e.getDrops().iterator();
         boolean changed = false;
         while (it.hasNext()) {
@@ -400,7 +429,7 @@ public class RuntimeEvents {
      *  real ground drop is not mistaken for a ghost (throttled 2s). */
     private void pouchFullNotice(ServerPlayer sp) {
         long now = sp.level().getGameTime();
-        if (now - lastPouchFullNotice.getOrDefault(sp.getUUID(), -100L) < 40) return;
+        if (!Core.noticeDue(lastPouchFullNotice.get(sp.getUUID()), now, 40)) return;
         lastPouchFullNotice.put(sp.getUUID(), now);
         sp.displayClientMessage(net.minecraft.network.chat.Component
                 .translatable("message.puzzlebackpack.pouch_full"), true);
@@ -827,7 +856,7 @@ public class RuntimeEvents {
     /** Why the tool did not fly, instead of silent failure (throttled). */
     private void digNotice(ServerPlayer sp, String key) {
         long now = sp.level().getGameTime();
-        if (now - lastDigNotice.getOrDefault(sp.getUUID(), -100L) < 40) return;
+        if (!Core.noticeDue(lastDigNotice.get(sp.getUUID()), now, 40)) return;
         lastDigNotice.put(sp.getUUID(), now);
         sp.displayClientMessage(net.minecraft.network.chat.Component
                 .translatable(key), true);
@@ -1499,9 +1528,13 @@ public class RuntimeEvents {
         if (lastBreak.size() > 64)
             lastBreak.removeIf(lb -> lb.dimension.equals(sl.dimension())
                     && now - lb.tick > 100);
-        // A drop thrown/owned by someone is never a block drop of another
-        // player's break (block drops have no owner).
+        // A drop with an owner is never a block drop (block drops have
+        // no owner; player.drop sets one). Allowing owner == breaker
+        // re-pouched items the breaker had just thrown away next to
+        // the block, and retried pouch-overflow drops that had
+        // already failed to fit (自迭代第5批).
         Entity owner = drop.getOwner();
+        if (owner != null) return;
         // Bind to one specific break: same dimension, within 3 ticks,
         // spawned inside/adjacent to that exact block; nearest wins,
         // ties go to the most recent break.
@@ -1510,7 +1543,6 @@ public class RuntimeEvents {
         for (LastBreak lb : lastBreak) {
             if (!lb.dimension.equals(sl.dimension())) continue;
             if (now - lb.tick > 3 || now < lb.tick) continue;
-            if (owner != null && !owner.getUUID().equals(lb.player)) continue;
             double dx = drop.getX() - (lb.pos.getX() + 0.5);
             double dy = drop.getY() - (lb.pos.getY() + 0.5);
             double dz = drop.getZ() - (lb.pos.getZ() + 0.5);

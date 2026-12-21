@@ -193,18 +193,32 @@ public class BackpackMenu extends AbstractContainerMenu {
         super.removed(p);
         if (p instanceof ServerPlayer sp && !p.level().isClientSide
                 && !(sp instanceof net.minecraftforge.common.util.FakePlayer)) {
-            // Crafting leftovers go to the pouch, never the vanilla inventory.
+            // Crafting leftovers go to the pouch, never the vanilla
+            // inventory -- except on death, which also closes the
+            // menu: routing then rescued craft-grid/carried items
+            // from the death drop (keepInventory excepted, where
+            // vanilla would have kept them anyway). Dead players
+            // drop them at the death spot like everything else
+            // (自迭代第5批).
+            boolean toPouch = com.dafeiyu.puzzlebackpack.core.Core
+                    .craftLeftoversToPouch(sp.isAlive(), sp.level().getGameRules()
+                            .getBoolean(net.minecraft.world.level.GameRules
+                                    .RULE_KEEPINVENTORY));
             for (int i = 0; i < craftSlots.getContainerSize(); i++) {
                 ItemStack in = craftSlots.getItem(i);
-                if (!in.isEmpty()) routeOrReturn(sp, in.copy());
+                if (!in.isEmpty()) {
+                    if (toPouch) routeOrReturn(sp, in.copy());
+                    else sp.drop(in.copy(), false);
+                }
             }
             craftSlots.clearContent();
             ItemStack carried = getCarried();
             if (!carried.isEmpty()) {
-                routeOrReturn(sp, carried.copy());
+                if (toPouch) routeOrReturn(sp, carried.copy());
+                else sp.drop(carried.copy(), false);
                 setCarried(ItemStack.EMPTY);
             }
-            ServerActions.syncAndSave(sp);
+            if (toPouch) ServerActions.syncAndSave(sp);
         }
     }
 

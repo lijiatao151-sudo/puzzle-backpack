@@ -263,6 +263,42 @@ public final class Core {
     public static boolean cancelDropJoin(int remainder) { return remainder <= 0; }
 
     /**
+     * Throttled action-bar notice (pouch full / tool cooling): due when
+     * never shown, when the window elapsed, or when the clock regressed
+     * -- game time is per-dimension, so entering a younger dimension
+     * made {@code now - last} negative and suppressed the notice until
+     * that dimension's time caught up with the old stamp (自迭代第5批).
+     */
+    public static boolean noticeDue(Long lastTick, long nowTick, long windowTicks) {
+        return lastTick == null || nowTick < lastTick
+                || nowTick - lastTick >= windowTicks;
+    }
+
+    /**
+     * LivingDrops routing: a mob's drops go to the killer's pouch, but
+     * a PLAYER victim's death drops stay on the ground -- routing them
+     * teleported PvP loot (armor/offhand/vanilla inventory) straight
+     * into the killer's pouch, and a killer who died in the same tick
+     * still looted from beyond the grave (自迭代第5批).
+     */
+    public static boolean routeLivingDrops(boolean victimIsPlayer,
+                                           boolean killerAlive) {
+        return !victimIsPlayer && killerAlive;
+    }
+
+    /**
+     * Backpack-menu close: crafting leftovers and the carried stack go
+     * back to the pouch only while alive (or under keepInventory).
+     * Death also closes the menu; routing then rescued craft-grid
+     * items from the death drop every other inventory item suffers
+     * (自迭代第5批).
+     */
+    public static boolean craftLeftoversToPouch(boolean alive,
+                                                boolean keepInventory) {
+        return alive || keepInventory;
+    }
+
+    /**
      * Building-slot placement spends one block only when the probe
      * stack actually shrank (vanilla BlockItem.place) or the clicked
      * position's block state changed (layer stacking, slab doubling,
