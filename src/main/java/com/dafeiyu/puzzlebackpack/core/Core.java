@@ -115,6 +115,24 @@ public final class Core {
     public static final int HOURGLASS_PERIOD_TICKS = 200; // 10 seconds
     public static final int KILLING_MIN_LEVEL = 5;  // late card (supplement gate)
 
+    // ---- orbit layout (pure math, shared by client render + tests) ----
+    /** Tools per orbit ring; extra tools go to outer, higher rings. */
+    public static final int ORBIT_PER_RING = 8;
+    public static int orbitRing(int index) { return index / ORBIT_PER_RING; }
+    public static int orbitSlotInRing(int index) { return index % ORBIT_PER_RING; }
+    public static int orbitRingCount(int total, int ring) {
+        return Math.max(0, Math.min(ORBIT_PER_RING, total - ring * ORBIT_PER_RING));
+    }
+    /** Ring radius in blocks; outer rings wider so tools never clump. */
+    public static double orbitRadius(int ring) { return 1.15 + ring * 0.5; }
+    /** Ring height above feet; outer rings fly higher. */
+    public static double orbitHeight(int ring) { return 1.05 + ring * 0.45; }
+    /** Item scale; shrinks a little when many tools orbit at once. */
+    public static float orbitScale(int total, int ring) {
+        float s = 0.7f - Math.max(0, total - 12) * 0.012f - ring * 0.05f;
+        return Math.max(0.4f, s);
+    }
+
     /** Legacy rectangle stages, only for old-save migration. */
     public static final int[][] STAGES = {{5,3},{7,3},{9,3},{9,4},{9,5},{9,6}};
 
@@ -313,6 +331,27 @@ public final class Core {
             List<Piece> out = new ArrayList<>();
             for (Piece p : pieces) if (p.inGrid) out.add(p);
             return out;
+        }
+        /**
+         * Tools shown orbiting the player (video: tools fly around the
+         * player and attack by themselves). AUTO grid tools only, broken
+         * ones included so the client can render them drooping; MANUAL /
+         * DISABLED tools never orbit. Sorted by id for stable slots.
+         */
+        public List<Piece> orbitTools() {
+            List<Piece> out = new ArrayList<>();
+            for (Piece p : pieces)
+                if (p.inGrid && p.isTool() && p.mode == ToolMode.AUTO) out.add(p);
+            out.sort(java.util.Comparator.comparingInt(p -> p.id));
+            return out;
+        }
+        /** Change-detection signature for orbit sync (send only on change). */
+        public String orbitSignature() {
+            StringBuilder sb = new StringBuilder();
+            for (Piece p : orbitTools())
+                sb.append(p.id).append(':').append(p.kind.ordinal()).append(':')
+                  .append(p.itemId).append(':').append(p.broken() ? 1 : 0).append(';');
+            return sb.toString();
         }
         public List<Piece> trayPieces() {
             List<Piece> out = new ArrayList<>();

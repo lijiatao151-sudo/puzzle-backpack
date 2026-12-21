@@ -2,9 +2,14 @@ package com.dafeiyu.puzzlebackpack.network;
 
 import com.dafeiyu.puzzlebackpack.PuzzleBackpackMod;
 import com.dafeiyu.puzzlebackpack.client.ClientData;
+import com.dafeiyu.puzzlebackpack.client.OrbitClient;
+import com.dafeiyu.puzzlebackpack.core.Core.BackpackData;
+import com.dafeiyu.puzzlebackpack.core.Core.Piece;
 import com.dafeiyu.puzzlebackpack.server.ServerActions;
 import com.dafeiyu.puzzlebackpack.storage.DataNbt;
 import com.dafeiyu.puzzlebackpack.storage.PlayerData;
+import com.dafeiyu.puzzlebackpack.util.PieceItems;
+import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.resources.ResourceLocation;
@@ -15,10 +20,15 @@ import net.minecraftforge.network.NetworkRegistry;
 import net.minecraftforge.network.PacketDistributor;
 import net.minecraftforge.network.simple.SimpleChannel;
 
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Supplier;
 
 public final class ModNetwork {
-    private static final String PROTOCOL = "1";
+    private static final String PROTOCOL = "2"; // + orbit/strike packets
     public static final SimpleChannel CHANNEL = NetworkRegistry.newSimpleChannel(
             new ResourceLocation(PuzzleBackpackMod.MODID, "main"),
             () -> PROTOCOL, PROTOCOL::equals, PROTOCOL::equals);
@@ -67,17 +77,133 @@ public final class ModNetwork {
         }
     }
 
+    /** A player's AUTO orbit tool list, broadcast to tracking players. */
+    public static final class OrbitPacket {
+        public final UUID player;
+        public final List<OrbitClient.Entry> entries;
+        public OrbitPacket(UUID player, List<OrbitClient.Entry> entries) {
+            this.player = player; this.entries = entries;
+        }
+        static void encode(OrbitPacket p, FriendlyByteBuf buf) {
+            buf.writeUUID(p.player);
+            buf.writeVarInt(p.entries.size());
+            for (OrbitClient.Entry e : p.entries) {
+                buf.writeVarInt(e.pieceId);
+                buf.writeUtf(e.itemId == null ? "" : e.itemId);
+                buf.writeBoolean(e.broken);
+            }
+        }
+        static OrbitPacket decode(FriendlyByteBuf buf) {
+            UUID player = buf.readUUID();
+            int n = Math.min(64, buf.readVarInt());
+            List<OrbitClient.Entry> entries = new ArrayList<>(n);
+            for (int i = 0; i < n; i++)
+                entries.add(new OrbitClient.Entry(buf.readVarInt(),
+                        buf.readUtf(256), buf.readBoolean()));
+            return new OrbitPacket(player, entries);
+        }
+        static void handle(OrbitPacket p, Supplier<NetworkEvent.Context> ctx) {
+            NetworkEvent.Context c = ctx.get();
+            c.enqueueWork(() -> net.minecraftforge.fml.DistExecutor.unsafeRunWhenOn(
+                    net.minecraftforge.api.distmarker.Dist.CLIENT,
+                    () -> () -> OrbitClient.update(p.player, p.entries)));
+            c.setPacketHandled(true);
+        }
+    }
+
+    /** Tool lunge animation trigger (entity target or block target). */
+    public static final class StrikePacket {
+        public final UUID player;
+        public final int pieceId;
+        public final int entityId;   // >=0 entity, -1 block
+        public final BlockPos block; // null for entity strikes
+        public StrikePacket(UUID player, int pieceId, int entityId, BlockPos block) {
+            this.player = player; this.pieceId = pieceId;
+            this.entityId = entityId; this.block = block;
+        }
+        static void encode(StrikePacket p, FriendlyByteBuf buf) {
+            buf.writeUUID(p.player);
+            buf.writeVarInt(p.pieceId);
+            buf.writeVarInt(p.entityId);
+            buf.writeBoolean(p.block != null);
+            if (p.block != null) buf.writeBlockPos(p.block);
+        }
+        static StrikePacket decode(FriendlyByteBuf buf) {
+            UUID player = buf.readUUID();
+            int pieceId = buf.readVarInt();
+            int entityId = buf.readVarInt();
+            BlockPos block = buf.readBoolean() ? buf.readBlockPos() : null;
+            return new StrikePacket(player, pieceId, entityId, block);
+        }
+        static void handle(StrikePacket p, Supplier<NetworkEvent.Context> ctx) {
+            NetworkEvent.Context c = ctx.get();
+            c.enqueueWork(() -> net.minecraftforge.fml.DistExecutor.unsafeRunWhenOn(
+                    net.minecraftforge.api.distmarker.Dist.CLIENT,
+                    () -> () -> OrbitClient.strike(p.player, p.pieceId, p.entityId, p.block)));
+            c.setPacketHandled(true);
+        }
+    }
+
     public static void register() {
         int id = 0;
         CHANNEL.registerMessage(id++, ActionPacket.class, ActionPacket::encode, ActionPacket::decode,
                 ActionPacket::handle);
         CHANNEL.registerMessage(id++, SyncPacket.class, SyncPacket::encode, SyncPacket::decode,
                 SyncPacket::handle);
+        CHANNEL.registerMessage(id++, OrbitPacket.class, OrbitPacket::encode, OrbitPacket::decode,
+                OrbitPacket::handle);
+        CHANNEL.registerMessage(id++, StrikePacket.class, StrikePacket::encode, StrikePacket::decode,
+                StrikePacket::handle);
     }
 
     public static void sync(ServerPlayer player) {
         CHANNEL.send(PacketDistributor.PLAYER.with(() -> player),
                 new SyncPacket(DataNbt.write(PlayerData.get(player))));
+        broadcastOrbitIfChanged(player);
+    }
+
+    // ---- orbit sync: only when the AUTO tool list actually changes ----
+    private static final Map<UUID, String> ORBIT_SIGNATURES = new ConcurrentHashMap<>();
+
+    private static OrbitPacket orbitPacketOf(ServerPlayer player) {
+        BackpackData d = PlayerData.get(player);
+        List<OrbitClient.Entry> entries = new ArrayList<>();
+        for (Piece p : d.orbitTools()) {
+            String itemId = p.itemId;
+            if (itemId == null || itemId.isEmpty())
+                itemId = PieceItems.idOf(PieceItems.iconStack(p));
+            entries.add(new OrbitClient.Entry(p.id, itemId, p.broken()));
+        }
+        return new OrbitPacket(player.getUUID(), entries);
+    }
+
+    public static void broadcastOrbitIfChanged(ServerPlayer player) {
+        String sig = PlayerData.get(player).orbitSignature();
+        if (sig.equals(ORBIT_SIGNATURES.put(player.getUUID(), sig))) return;
+        CHANNEL.send(PacketDistributor.TRACKING_ENTITY_AND_SELF.with(() -> player),
+                orbitPacketOf(player));
+    }
+
+    /** Send one player's orbit list to a watcher who just started tracking. */
+    public static void sendOrbitTo(ServerPlayer watcher, ServerPlayer target) {
+        CHANNEL.send(PacketDistributor.PLAYER.with(() -> watcher), orbitPacketOf(target));
+    }
+
+    /** Clear a leaving player's orbit on all nearby clients. */
+    public static void clearOrbit(ServerPlayer player) {
+        ORBIT_SIGNATURES.remove(player.getUUID());
+        CHANNEL.send(PacketDistributor.TRACKING_ENTITY_AND_SELF.with(() -> player),
+                new OrbitPacket(player.getUUID(), List.of()));
+    }
+
+    public static void strikeEntity(ServerPlayer player, int pieceId, int entityId) {
+        CHANNEL.send(PacketDistributor.TRACKING_ENTITY_AND_SELF.with(() -> player),
+                new StrikePacket(player.getUUID(), pieceId, entityId, null));
+    }
+
+    public static void strikeBlock(ServerPlayer player, int pieceId, BlockPos pos) {
+        CHANNEL.send(PacketDistributor.TRACKING_ENTITY_AND_SELF.with(() -> player),
+                new StrikePacket(player.getUUID(), pieceId, -1, pos));
     }
 
     public static void sendAction(ActionPacket packet) {

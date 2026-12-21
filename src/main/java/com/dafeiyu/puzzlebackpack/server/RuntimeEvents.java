@@ -73,9 +73,20 @@ public class RuntimeEvents {
     @SubscribeEvent
     public void onLogout(PlayerEvent.PlayerLoggedOutEvent e) {
         if (e.getEntity() instanceof ServerPlayer sp) {
+            cancelMining(sp);
+            ModNetwork.clearOrbit(sp);
             PlayerData.onLogout(sp);
             ServerActions.onLogout(sp);
             lastBreak.remove(sp.getUUID());
+        }
+    }
+
+    /** A watcher who just came into range needs the orbit list once. */
+    @SubscribeEvent
+    public void onStartTracking(PlayerEvent.StartTracking e) {
+        if (e.getEntity() instanceof ServerPlayer watcher
+                && e.getTarget() instanceof ServerPlayer target) {
+            ModNetwork.sendOrbitTo(watcher, target);
         }
     }
 
@@ -89,6 +100,7 @@ public class RuntimeEvents {
     @SubscribeEvent
     public void onRespawn(PlayerEvent.PlayerRespawnEvent e) {
         if (e.getEntity() instanceof ServerPlayer sp) {
+            cancelMining(sp);
             ServerActions.applyVitality(sp);
             ServerActions.syncAndSave(sp);
         }
@@ -250,9 +262,17 @@ public class RuntimeEvents {
         PieceKind kind = requiredKind(e.getState());
         if (kind == null) return;
         BackpackData d = PlayerData.get(sp);
+        // The AUTO tool that flew over and dug this block pays for it.
+        Piece tool = null;
+        Mining mining = activeMining.get(sp.getUUID());
+        if (mining != null && mining.pos.equals(e.getPos())) {
+            Piece flying = d.byId(mining.pieceId);
+            if (flying != null && flying.kind == kind && !flying.broken()) tool = flying;
+            activeMining.remove(sp.getUUID());
+        }
         // Even on cooldown the tool is consumed/triggered, otherwise slow
         // hand-mining would bypass cooldown and durability entirely.
-        Piece tool = readyTool(d, kind);
+        if (tool == null) tool = readyTool(d, kind);
         if (tool == null) tool = anyTool(d, kind);
         lastBreak.put(sp.getUUID(), new LastBreak(e.getPos(), kind, sp.level().getGameTime(), e.getState()));
         if (tool != null) {
@@ -261,6 +281,125 @@ public class RuntimeEvents {
             d.totalBlocks++;
             ServerActions.syncAndSave(sp);
         }
+    }
+
+    // ---------- AUTO tool flies over and digs (left-click a block) ----------
+    /**
+     * Video: chopping/mining needs a left click, then the tool does it.
+     * Left-clicking a block whose strict-division tool is AUTO and ready
+     * sends that tool flying at the block; the server simulates vanilla
+     * break progress (tool speed / hardness), shows crack stages and
+     * repeated strike lunges, and destroys the block through the normal
+     * path (BreakEvent -> cooldown/durability/drops into pouch).
+     * MANUAL tools never fly: the player mines by hand as before.
+     * Wrong type / unbreakable / tier too low: no trigger at all.
+     */
+    private static final class Mining {
+        final BlockPos pos; final PieceKind kind; final int pieceId;
+        final BlockState state;
+        float progress = 0.0f;
+        long lastStrikeTick = -100;
+        Mining(BlockPos pos, PieceKind kind, int pieceId, BlockState state) {
+            this.pos = pos; this.kind = kind; this.pieceId = pieceId; this.state = state;
+        }
+    }
+    private final Map<UUID, Mining> activeMining = new HashMap<>();
+    /** Round-robin cursor per player+kind so same-kind tools take turns. */
+    private final Map<String, Integer> miningCursor = new HashMap<>();
+
+    private int neededTier(BlockState state) {
+        return state.is(BlockTags.NEEDS_DIAMOND_TOOL) ? 3
+                : state.is(BlockTags.NEEDS_IRON_TOOL) ? 2
+                : state.is(BlockTags.NEEDS_STONE_TOOL) ? 1 : 0;
+    }
+
+    /** Ready AUTO tool of a kind, rotating among equals; null if none. */
+    private Piece readyAutoTool(ServerPlayer sp, BackpackData d, PieceKind kind) {
+        List<Piece> ready = new ArrayList<>();
+        for (Piece p : d.gridPieces())
+            if (p.kind == kind && p.mode == ToolMode.AUTO && !p.broken()
+                    && p.cooldown <= 0) ready.add(p);
+        if (ready.isEmpty()) return null;
+        ready.sort(Comparator.comparingInt(p -> p.id));
+        String key = sp.getUUID() + ":" + kind;
+        int last = miningCursor.getOrDefault(key, -1);
+        Piece pick = ready.get(0);
+        for (Piece p : ready) if (p.id > last) { pick = p; break; }
+        miningCursor.put(key, pick.id);
+        return pick;
+    }
+
+    @SubscribeEvent
+    public void onLeftClickBlock(PlayerInteractEvent.LeftClickBlock e) {
+        if (!(e.getEntity() instanceof ServerPlayer sp) || sp.isCreative()
+                || sp.isSpectator() || !sp.isAlive()) return;
+        if (e.getAction() != PlayerInteractEvent.LeftClickBlock.Action.START) {
+            cancelMining(sp); // STOP / ABORT: player let go
+            return;
+        }
+        BlockPos pos = e.getPos();
+        BlockState state = sp.level().getBlockState(pos);
+        PieceKind kind = requiredKind(state);
+        if (kind == null) return;                    // wrong type: no trigger
+        if (state.getDestroySpeed(sp.level(), pos) < 0) return; // unbreakable
+        if (sp.distanceToSqr(pos.getX() + 0.5, pos.getY() + 0.5, pos.getZ() + 0.5) > 36.0)
+            return;                                   // out of reach
+        BackpackData d = PlayerData.get(sp);
+        Piece tool = readyAutoTool(sp, d, kind);
+        if (tool == null) return;                     // MANUAL/DISABLED/cooldown: hand-mines
+        if (tool.tier.ordinal() < neededTier(state)) return; // cannot harvest: no trigger
+        activeMining.put(sp.getUUID(), new Mining(pos, kind, tool.id, state));
+        e.setCanceled(true); // the flying tool digs, not the hand
+    }
+
+    private void cancelMining(ServerPlayer sp) {
+        Mining m = activeMining.remove(sp.getUUID());
+        if (m != null) sp.level().destroyBlockProgress(sp.getId(), m.pos, -1);
+    }
+
+    /** Advance AUTO mining one tick; called from the player tick. */
+    private void tickMining(ServerPlayer sp, BackpackData d, long time) {
+        Mining m = activeMining.get(sp.getUUID());
+        if (m == null) return;
+        Piece tool = d.byId(m.pieceId);
+        BlockState state = sp.level().getBlockState(m.pos);
+        // Re-validate every tick (server authoritative): tool still AUTO
+        // and unbroken, block unchanged, still in reach and looked at.
+        boolean valid = tool != null && tool.inGrid && tool.kind == m.kind
+                && tool.mode == ToolMode.AUTO && !tool.broken()
+                && state.is(m.state.getBlock())
+                && sp.distanceToSqr(m.pos.getX() + 0.5, m.pos.getY() + 0.5,
+                        m.pos.getZ() + 0.5) <= 36.0
+                && lookingAt(sp, m.pos);
+        if (!valid) { cancelMining(sp); return; }
+
+        if (time - m.lastStrikeTick >= 8) {
+            m.lastStrikeTick = time;
+            ModNetwork.strikeBlock(sp, tool.id, m.pos);
+            sp.swing(InteractionHand.MAIN_HAND, true);
+        }
+        float hardness = state.getDestroySpeed(sp.level(), m.pos);
+        if (hardness <= 0) { finishMining(sp, m); return; }
+        // Vanilla break progress per tick for a correct tool.
+        m.progress += tool.tier.mineSpeed / hardness / 30.0f;
+        if (m.progress >= 1.0f) { finishMining(sp, m); return; }
+        int stage = Math.min(9, (int) (m.progress * 10));
+        sp.level().destroyBlockProgress(sp.getId(), m.pos, stage);
+    }
+
+    private boolean lookingAt(ServerPlayer sp, BlockPos pos) {
+        var hit = sp.pick(6.0, 0.0f, false);
+        return hit instanceof BlockHitResult bhr && bhr.getBlockPos().equals(pos);
+    }
+
+    private void finishMining(ServerPlayer sp, Mining m) {
+        sp.level().destroyBlockProgress(sp.getId(), m.pos, -1);
+        // Normal destroy path: BreakEvent consumes the flying tool
+        // (cooldown/durability) and routes drops into the pouch.
+        // activeMining entry is cleared by onBlockBreak on success;
+        // clear here too in case a protection mod cancels the break.
+        boolean destroyed = sp.gameMode.destroyBlock(m.pos);
+        if (!destroyed) activeMining.remove(sp.getUUID());
     }
 
     // ---------- building slot placement (B toggle, right-click like main hand) ----------
@@ -316,6 +455,7 @@ public class RuntimeEvents {
         if (sp.isCreative() || sp.isSpectator() || !sp.isAlive()) return;
         long time = sp.level().getGameTime();
         boolean dirty = false;
+        tickMining(sp, d, time); // AUTO tool digging (left-click)
 
         java.util.List<Piece> grid = d.gridPieces();
         // Auto sword (video: sword fights by itself, AUTO mode only)
@@ -387,6 +527,8 @@ public class RuntimeEvents {
         boolean wasAlive = target.isAlive();
         if (!target.hurt(sp.damageSources().playerAttack(sp), d.swordDamage(sword)))
             return; // invulnerable/blocked: no durability or cooldown spent
+        if (sword.mode == ToolMode.AUTO)
+            ModNetwork.strikeEntity(sp, sword.id, target.getId());
         // Shorten the vanilla 1s invulnerable window to about 0.5s.
         if (target.invulnerableTime > 10) target.invulnerableTime = 10;
         d.useDurability(sword, rng.nextInt(100));

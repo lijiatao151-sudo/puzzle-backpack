@@ -548,6 +548,39 @@ class CoreTest {
         assertEquals(60, a.cooldown, "one 2s cut per trigger, not per gear");
     }
 
+    @Test void orbitToolsOnlyAutoGridToolsSorted() {
+        BackpackData d = BackpackData.createStarter(1);
+        // starter: sword/axe/pickaxe AUTO in grid, shovel in tray
+        List<Piece> orbit = d.orbitTools();
+        assertEquals(3, orbit.size());
+        assertTrue(orbit.stream().allMatch(p -> p.isTool() && p.mode == ToolMode.AUTO));
+        for (int i = 1; i < orbit.size(); i++)
+            assertTrue(orbit.get(i - 1).id < orbit.get(i).id);
+        // MANUAL / DISABLED never orbit
+        orbit.get(0).mode = ToolMode.MANUAL;
+        orbit.get(1).mode = ToolMode.DISABLED;
+        assertEquals(1, d.orbitTools().size());
+        // broken AUTO tools still listed (client renders them drooping)
+        Piece last = d.orbitTools().get(0);
+        last.durability = 0;
+        assertEquals(1, d.orbitTools().size());
+        assertTrue(d.orbitSignature().contains(":1;"));
+    }
+
+    @Test void orbitLayoutRings() {
+        assertEquals(0, Core.orbitRing(0));
+        assertEquals(0, Core.orbitRing(7));
+        assertEquals(1, Core.orbitRing(8));
+        assertEquals(3, Core.orbitRing(27 - 1)); // 27 swords -> 4 rings
+        assertEquals(8, Core.orbitRingCount(27, 0));
+        assertEquals(3, Core.orbitRingCount(27, 3));
+        assertEquals(0, Core.orbitRingCount(3, 1));
+        assertTrue(Core.orbitRadius(1) > Core.orbitRadius(0));
+        assertTrue(Core.orbitHeight(1) > Core.orbitHeight(0));
+        assertTrue(Core.orbitScale(27, 3) >= 0.4f);
+        assertTrue(Core.orbitScale(27, 0) < Core.orbitScale(3, 0));
+    }
+
     @Test void xpThresholdsExact() {
         BackpackData d = BackpackData.createStarter(1);
         for (int lvl = 1; lvl <= 10; lvl++) {

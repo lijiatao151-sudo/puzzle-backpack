@@ -3,27 +3,18 @@ package com.dafeiyu.puzzlebackpack.client;
 import com.dafeiyu.puzzlebackpack.PuzzleBackpackMod;
 import com.dafeiyu.puzzlebackpack.core.Core.BackpackData;
 import com.dafeiyu.puzzlebackpack.core.Core.Piece;
-import com.dafeiyu.puzzlebackpack.core.Core.PieceKind;
 import com.dafeiyu.puzzlebackpack.core.Core.ToolMode;
 import com.dafeiyu.puzzlebackpack.network.ModNetwork;
 import com.dafeiyu.puzzlebackpack.network.ModNetwork.Action;
 import com.dafeiyu.puzzlebackpack.network.ModNetwork.ActionPacket;
 import com.dafeiyu.puzzlebackpack.util.PieceItems;
 import com.mojang.blaze3d.platform.InputConstants;
-import com.mojang.blaze3d.vertex.PoseStack;
-import com.mojang.math.Axis;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.inventory.InventoryScreen;
-import net.minecraft.client.renderer.LightTexture;
-import net.minecraft.client.renderer.MultiBufferSource;
-import net.minecraft.client.renderer.texture.OverlayTexture;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
-import net.minecraft.util.Mth;
-import net.minecraft.world.item.ItemDisplayContext;
 import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.phys.Vec3;
 import net.minecraftforge.client.event.RegisterGuiOverlaysEvent;
 import net.minecraftforge.client.event.RegisterKeyMappingsEvent;
 import net.minecraftforge.client.event.RenderGuiOverlayEvent;
@@ -46,9 +37,8 @@ import java.util.List;
  * because there is no usable hotbar). The vanilla hotbar is hidden while
  * health/hunger/experience stay. HUD: puzzle XP bar plus a dark
  * bottom-right panel (loop speed, per-tool mode/cooldown/durability,
- * puzzle count, pending rewards). AUTO swords orbit the player as a
- * rendered item model (approximation of the video's flying tools; other
- * tools have no orbit model).
+ * puzzle count, pending rewards). AUTO tools orbit the player as
+ * rendered item models and lunge at targets (see OrbitClient).
  */
 public final class ClientSetup {
     public static final KeyMapping KEY_BACKPACK = new KeyMapping(
@@ -210,45 +200,10 @@ public final class ClientSetup {
         }
     }
 
-    /** AUTO swords orbit the player as a rendered item model. */
+    /** AUTO tools orbit the player and lunge on strikes (OrbitClient). */
     @SubscribeEvent
     public void onRenderLevel(RenderLevelStageEvent e) {
-        if (e.getStage() != RenderLevelStageEvent.Stage.AFTER_ENTITIES) return;
-        Minecraft mc = Minecraft.getInstance();
-        if (mc.player == null || mc.level == null) return;
-        BackpackData d = ClientData.get();
-        if (!d.initialized) return;
-        List<Piece> swords = new java.util.ArrayList<>();
-        for (Piece p : d.gridPieces())
-            if (p.kind == PieceKind.SWORD && p.mode == ToolMode.AUTO && !p.broken())
-                swords.add(p);
-        if (swords.isEmpty()) return;
-
-        float partial = e.getPartialTick();
-        double px = Mth.lerp(partial, mc.player.xo, mc.player.getX());
-        double py = Mth.lerp(partial, mc.player.yo, mc.player.getY());
-        double pz = Mth.lerp(partial, mc.player.zo, mc.player.getZ());
-        Vec3 cam = mc.gameRenderer.getMainCamera().getPosition();
-        double time = System.currentTimeMillis() / 1000.0;
-        PoseStack pose = e.getPoseStack();
-        MultiBufferSource.BufferSource buffers = mc.renderBuffers().bufferSource();
-        for (int i = 0; i < swords.size(); i++) {
-            double angle = time * 2.4 + i * (Math.PI * 2 / swords.size());
-            double radius = 1.15;
-            double ox = Math.cos(angle) * radius;
-            double oz = Math.sin(angle) * radius;
-            double oy = 1.0 + Math.sin(time * 3.0 + i) * 0.12;
-            pose.pushPose();
-            pose.translate(px - cam.x + ox, py - cam.y + oy, pz - cam.z + oz);
-            pose.mulPose(Axis.YP.rotationDegrees((float) -Math.toDegrees(angle)));
-            pose.mulPose(Axis.ZP.rotationDegrees(45.0f));
-            pose.scale(0.7f, 0.7f, 0.7f);
-            mc.getItemRenderer().renderStatic(PieceItems.iconStack(swords.get(i)),
-                    ItemDisplayContext.GROUND, LightTexture.FULL_BRIGHT,
-                    OverlayTexture.NO_OVERLAY, pose, buffers, mc.level, 0);
-            pose.popPose();
-        }
-        buffers.endBatch();
+        OrbitClient.render(e);
     }
 
     /** Vanilla E inventory must never appear; open the puzzle backpack instead. */
@@ -305,5 +260,6 @@ public final class ClientSetup {
     @SubscribeEvent
     public void onLoggingOut(net.minecraftforge.client.event.ClientPlayerNetworkEvent.LoggingOut e) {
         ClientData.reset();
+        OrbitClient.reset();
     }
 }
