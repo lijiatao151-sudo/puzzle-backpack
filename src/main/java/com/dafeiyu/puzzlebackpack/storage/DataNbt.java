@@ -11,7 +11,9 @@ import java.util.List;
 /**
  * NBT (de)serialization of BackpackData, incl. legacy migration.
  * v3: unlocked-cell bitmask on the 9x6 board, tray puzzle pieces, tool
- * modes, material counts, expansion pity, killing stacks.
+ * modes, material counts, expansion pity, killing stacks. Puzzle
+ * shapes (0.9.0) ride along as an additive PuzzleShape name; saves
+ * without it derive DOMINO/SINGLE from the old PuzzleSize.
  * v2 (rectangle stage) and v1 (capacity number) saves are folded into an
  * unlocked-cell count; old +50% loop-speed stacks become +5% stacks. A
  * stored target mask is respected as-is; only a missing one defaults
@@ -131,7 +133,10 @@ public final class DataNbt {
             pt.putBoolean("InGrid", p.inGrid);
             pt.putInt("Dur", p.durability); pt.putInt("MaxDur", p.maxDurability);
             pt.putInt("Cd", p.cooldown);
+            p.syncPuzzleShape(); // shape/size written in sync, never stale
             pt.putInt("PuzzleSize", p.puzzleSize);
+            pt.putString("PuzzleShape",
+                    (p.puzzleShape == null ? PuzzleShape.SINGLE : p.puzzleShape).name());
             pt.putInt("Count", p.count);
             pt.putInt("Nutrition", p.nutrition);
             pt.putFloat("Saturation", p.saturation);
@@ -352,7 +357,18 @@ public final class DataNbt {
                     ? Math.max(0, Math.min(p.maxDurability, pt.getInt("Dur")))
                     : p.maxDurability; // missing Dur = undamaged
             p.cooldown = Math.max(0, Math.min(72000, pt.getInt("Cd")));
-            p.puzzleSize = Math.max(1, Math.min(2, pt.getInt("PuzzleSize")));
+            // Puzzle shape (0.9.0): the stored shape wins and puzzleSize
+            // follows its cell count (no longer clamped to 2). Old saves
+            // have no PuzzleShape: derive DOMINO for size >= 2, else
+            // SINGLE. An unknown/corrupt shape name falls back the same.
+            PuzzleShape shape = null;
+            if (pt.contains("PuzzleShape")) {
+                try { shape = PuzzleShape.valueOf(pt.getString("PuzzleShape")); }
+                catch (Exception e) { shape = null; }
+            }
+            if (shape == null)
+                shape = pt.getInt("PuzzleSize") >= 2 ? PuzzleShape.DOMINO : PuzzleShape.SINGLE;
+            p.setPuzzleShape(shape);
             p.count = p.kind == PieceKind.MATERIAL
                     ? Math.max(1, Math.min(999999, pt.getInt("Count"))) : 1;
             p.nutrition = Math.max(0, Math.min(100,

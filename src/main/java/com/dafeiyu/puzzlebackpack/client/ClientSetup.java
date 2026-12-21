@@ -1,7 +1,9 @@
 package com.dafeiyu.puzzlebackpack.client;
 
 import com.dafeiyu.puzzlebackpack.PuzzleBackpackMod;
+import com.dafeiyu.puzzlebackpack.core.Core;
 import com.dafeiyu.puzzlebackpack.core.Core.BackpackData;
+import com.dafeiyu.puzzlebackpack.core.Core.PieceKind;
 import com.dafeiyu.puzzlebackpack.core.Core.Piece;
 import com.dafeiyu.puzzlebackpack.core.Core.ToolMode;
 import com.dafeiyu.puzzlebackpack.network.ModNetwork;
@@ -321,5 +323,77 @@ public final class ClientSetup {
         OrbitClient.reset();
         lastPendingUpgrades = -1;
         pendingNoticeQueued = false;
+    }
+
+    // ---------- hand-mining prediction mirror ----------
+    // RuntimeEvents BreakSpeed/HarvestCheck only run server-side, so
+    // the client predicted hand-mining as bare fist: stone needs a
+    // correct tool, divisor 100, 150 ticks (7.5s) before the client
+    // even sends STOP -- hand-mining stone felt broken. Mirror the
+    // server logic from ClientData, but ONLY when the player will
+    // actually hand-mine (ready MANUAL tool, no ready AUTO tool):
+    // giving the client speed during AUTO fly-digging would let its
+    // prediction finish first and flicker the block back.
+    private static PieceKind divisionKind(net.minecraft.world.level.block.state.BlockState state) {
+        if (state.is(net.minecraft.tags.BlockTags.MINEABLE_WITH_AXE)) return PieceKind.AXE;
+        if (state.is(net.minecraft.tags.BlockTags.MINEABLE_WITH_PICKAXE)) return PieceKind.PICKAXE;
+        if (state.is(net.minecraft.tags.BlockTags.MINEABLE_WITH_SHOVEL)) return PieceKind.SHOVEL;
+        return null;
+    }
+    private static int neededTier(net.minecraft.world.level.block.state.BlockState state) {
+        return state.is(net.minecraft.tags.BlockTags.NEEDS_DIAMOND_TOOL) ? 3
+                : state.is(net.minecraft.tags.BlockTags.NEEDS_IRON_TOOL) ? 2
+                : state.is(net.minecraft.tags.BlockTags.NEEDS_STONE_TOOL) ? 1 : 0;
+    }
+    private static Piece handTool(BackpackData d, PieceKind kind, int needed) {
+        Piece best = null;
+        for (Piece pc : d.pieces) {
+            if (!pc.inGrid || pc.kind != kind || pc.broken() || pc.tier == null) continue;
+            if (pc.mode == ToolMode.AUTO && pc.cooldown <= 0
+                    && pc.tier.harvestLevel() >= needed)
+                return null; // AUTO tool will fly: no client prediction speed
+            if (pc.mode == ToolMode.MANUAL && pc.cooldown <= 0
+                    && pc.tier.harvestLevel() >= needed
+                    && (best == null || pc.tier.mineSpeed > best.tier.mineSpeed))
+                best = pc;
+        }
+        return best;
+    }
+
+    @SubscribeEvent
+    public void onBreakSpeed(net.minecraftforge.event.entity.player.PlayerEvent.BreakSpeed e) {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.player == null || e.getEntity() != mc.player
+                || mc.player.isCreative() || mc.player.isSpectator()) return;
+        BackpackData d = ClientData.get();
+        if (!d.initialized) return;
+        PieceKind kind = divisionKind(e.getState());
+        if (kind == null) return;
+        Piece tool = handTool(d, kind, neededTier(e.getState()));
+        if (tool == null) return;
+        int eff = PieceItems.enchantLevel(tool,
+                net.minecraft.world.item.enchantment.Enchantments.BLOCK_EFFICIENCY);
+        var haste = mc.player.getEffect(net.minecraft.world.effect.MobEffects.DIG_SPEED);
+        var fatigue = mc.player.getEffect(net.minecraft.world.effect.MobEffects.DIG_SLOWDOWN);
+        float mult = Core.miningSpeedMultiplier(
+                haste == null ? -1 : haste.getAmplifier(),
+                fatigue == null ? -1 : fatigue.getAmplifier(),
+                mc.player.isInWater() && !net.minecraft.world.item.enchantment.EnchantmentHelper
+                        .hasAquaAffinity(mc.player),
+                !mc.player.onGround());
+        e.setNewSpeed((tool.tier.mineSpeed + (eff > 0 ? eff * eff + 1 : 0)) * mult);
+    }
+
+    @SubscribeEvent
+    public void onHarvestCheck(net.minecraftforge.event.entity.player.PlayerEvent.HarvestCheck e) {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.player == null || e.getEntity() != mc.player
+                || mc.player.isCreative() || mc.player.isSpectator()) return;
+        BackpackData d = ClientData.get();
+        if (!d.initialized) return;
+        PieceKind kind = divisionKind(e.getTargetBlock());
+        if (kind == null) return;
+        if (handTool(d, kind, neededTier(e.getTargetBlock())) != null)
+            e.setCanHarvest(true);
     }
 }

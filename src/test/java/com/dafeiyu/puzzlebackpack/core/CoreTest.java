@@ -19,6 +19,12 @@ class CoreTest {
         return false;
     }
 
+    private static java.util.Set<String> cellSet(List<int[]> cells) {
+        java.util.Set<String> out = new java.util.HashSet<>();
+        for (int[] c : cells) out.add(c[0] + "," + c[1]);
+        return out;
+    }
+
     @Test void starterBoardIs9x6With15UnlockedAndRoom() {
         BackpackData d = BackpackData.createStarter(42);
         assertEquals(9, d.width()); assertEquals(6, d.height());
@@ -52,34 +58,52 @@ class CoreTest {
         assertEquals(0, d.autoTargetMask & Core.TARGET_PLAYER, "player defaults off");
     }
 
-    @Test void expansionCardGivesTrayPieceThenDragUnlocks() {
+    @Test void expansionCardGivesTrayPiecesThenDragUnlocks() {
         BackpackData d = BackpackData.createStarter(1);
         int unlockedBefore = d.unlockedCount();
-        int trayPuzzleBefore = d.trayPuzzlePieces().size();
+        assertEquals(4, d.nextStageGain(), "level 1 expansion grants 4 cells");
         assertTrue(pick(d, UpgradeCard.BACKPACK));
         assertEquals(unlockedBefore, d.unlockedCount(), "card alone unlocks nothing");
-        assertEquals(trayPuzzleBefore + 1, d.trayPuzzlePieces().size());
-        Piece piece = d.trayPuzzlePieces().get(d.trayPuzzlePieces().size() - 1);
-        assertEquals(2, piece.puzzleSize);
-        // cannot drop onto already-unlocked cells
+        assertEquals(4, d.trayPuzzleCells(), "granted shapes total the grant");
+        assertFalse(d.trayPuzzlePieces().isEmpty());
+        for (Piece p : d.trayPuzzlePieces()) {
+            assertEquals(p.puzzleShape.cellCount, p.puzzleSize, "shape/size in sync");
+            assertEquals(p.puzzleSize, p.cellCount());
+            assertEquals("puzzlebackpack:puzzle_piece", p.itemId);
+        }
+        Piece piece = d.trayPuzzlePieces().get(0);
+        // cannot drop onto already-unlocked cells (every shape covers its origin)
         assertFalse(d.canPlacePuzzle(piece, 2, 1, 0));
         assertFalse(d.placePuzzlePiece(piece.id, 2, 1, 0));
-        // drag onto locked cells (top row) unlocks exactly those two
-        assertTrue(d.placePuzzlePiece(piece.id, 2, 0, 1)); // horizontal (2,0)(3,0)
-        assertEquals(unlockedBefore + 2, d.unlockedCount());
-        assertTrue(d.isUnlocked(2, 0) && d.isUnlocked(3, 0));
+        // drag onto locked cells unlocks exactly the shape's cells
+        boolean placed = false;
+        for (int rot = 0; rot < 4 && !placed; rot++)
+            for (int y = 0; y < 6 && !placed; y++)
+                for (int x = 0; x < 9 && !placed; x++)
+                    if (d.canPlacePuzzle(piece, x, y, rot)) {
+                        int cells = piece.cellCount();
+                        assertTrue(d.placePuzzlePiece(piece.id, x, y, rot));
+                        assertEquals(unlockedBefore + cells, d.unlockedCount());
+                        placed = true;
+                    }
+        assertTrue(placed, "granted shape fits somewhere on the locked board");
         assertNull(d.byId(piece.id), "piece is consumed");
     }
 
     @Test void splitPuzzleThenPlaceSingles() {
         BackpackData d = BackpackData.createStarter(1);
         assertTrue(d.trayPuzzlePieces().isEmpty(), "video: puzzle tray starts at x0");
-        assertTrue(pick(d, UpgradeCard.BACKPACK));
-        Piece puzzle = d.trayPuzzlePieces().get(0);
-        assertEquals(2, puzzle.puzzleSize);
+        Piece puzzle = new Piece(d.allocPieceId(), PieceKind.PUZZLE);
+        puzzle.setPuzzleShape(PuzzleShape.DOMINO);
+        puzzle.itemId = "puzzlebackpack:puzzle_piece";
+        d.pieces.add(puzzle);
         assertTrue(d.splitPuzzle(puzzle.id));
         assertEquals(2, d.trayPuzzlePieces().size());
-        for (Piece p : List.copyOf(d.trayPuzzlePieces())) assertEquals(1, p.puzzleSize);
+        for (Piece p : List.copyOf(d.trayPuzzlePieces())) {
+            assertEquals(PuzzleShape.SINGLE, p.puzzleShape);
+            assertEquals(1, p.puzzleSize);
+            assertEquals("puzzlebackpack:puzzle_piece", p.itemId, "itemId retained");
+        }
         int before = d.unlockedCount();
         Piece single = d.trayPuzzlePieces().get(0);
         assertTrue(d.placePuzzlePiece(single.id, 0, 0, 0));
@@ -171,9 +195,9 @@ class CoreTest {
         assertFalse(d.upgradeChoices().contains(UpgradeCard.BACKPACK));
         // tray puzzle cells also count towards full
         BackpackData e = BackpackData.createStarter(1);
-        assertTrue(pick(e, UpgradeCard.BACKPACK)); // 2 tray cells
+        assertTrue(pick(e, UpgradeCard.BACKPACK)); // 4 tray cells at level 1
         e.unlockFirstCells(52);
-        assertEquals(2, e.trayPuzzleCells());
+        assertEquals(4, e.trayPuzzleCells());
         assertFalse(e.upgradeChoices().contains(UpgradeCard.BACKPACK));
     }
 
@@ -387,8 +411,13 @@ class CoreTest {
                 .anyMatch(s2 -> s2.itemId.equals("puzzlebackpack:gear")));
         assertTrue(pickCard.test(UpgradeCard.MIRROR));
         assertEquals(tray, d.trayPieces().size(), "mirror reward not in tray");
+        // Bonus materials from the earlier cards fill the pouch, so the
+        // mirror may land as a stranded piece (server migrates/drops
+        // it) instead of a pouch slot — either way it is not lost.
         assertTrue(java.util.Arrays.stream(d.pouch)
-                .anyMatch(s2 -> s2.itemId.equals("puzzlebackpack:mirror_shard")));
+                        .anyMatch(s2 -> s2.itemId.equals("puzzlebackpack:mirror_shard"))
+                || d.strandedPieces().stream()
+                        .anyMatch(p -> p.itemId.equals("puzzlebackpack:mirror_shard")));
     }
 
     @Test void buildingSlotCapAndTake() {
@@ -765,7 +794,9 @@ class CoreTest {
         tray.puzzleSize = 1; d.pieces.add(tray);
         assertTrue(pick(d, UpgradeCard.BACKPACK));
         Piece granted = d.pieces.get(d.pieces.size() - 1);
+        assertEquals(PuzzleShape.SINGLE, granted.puzzleShape);
         assertEquals(1, granted.puzzleSize, "52 unlocked + 1 tray cell: only 1 cell truly remains");
+        assertEquals(2, d.trayPuzzleCells());
     }
 
     @Test void materialCreateCountClamped() {
@@ -1080,7 +1111,9 @@ class CoreTest {
         d.unlockFirstCells(9999); assertEquals(54, d.unlockedCount());
         d.unlockRectangle(99, 99); assertEquals(54, d.unlockedCount());
         d.unlockRectangle(0, 0); assertEquals(0, d.unlockedCount());
-        assertEquals(2, d.nextStageGain());
+        assertEquals(4, d.nextStageGain(), "level 1 grant is 4 cells");
+        d.unlockFirstCells(49); assertEquals(5, d.nextStageGain(),
+                "remaining 5: grant takes the tail, no stranded 1 cell");
         d.unlockFirstCells(53); assertEquals(1, d.nextStageGain());
         d.unlockFirstCells(54); assertEquals(0, d.nextStageGain());
     }
@@ -1103,5 +1136,234 @@ class CoreTest {
         assertFalse(d.useDurability(tool, 99)); // broken: no negative
         assertFalse(d.useDurability(null, 99));
         assertFalse(d.useDurability(d.pieces.get(1), 99)); // gear is not a tool
+    }
+
+    // --- 0.9.0: puzzle shapes, bigger expansion, bonus materials ---
+    @Test void puzzleShapeCellsAndRotation() {
+        assertEquals(1, PuzzleShape.SINGLE.cellCount);
+        assertEquals(2, PuzzleShape.DOMINO.cellCount);
+        assertEquals(3, PuzzleShape.L3.cellCount);
+        assertEquals(3, PuzzleShape.I3.cellCount);
+        assertEquals(4, PuzzleShape.T4.cellCount);
+        assertEquals(4, PuzzleShape.O4.cellCount);
+        assertEquals(4, PuzzleShape.L4.cellCount);
+        for (PuzzleShape s : PuzzleShape.values()) {
+            assertEquals(s.cellCount, Core.shapeCells(s).size(), s.name());
+            for (int rot = 0; rot < 4; rot++) {
+                List<int[]> cells = Core.puzzleCells(s, rot);
+                assertEquals(s.cellCount, cells.size(), s + " rot " + rot);
+                assertEquals(s.cellCount, cellSet(cells).size(), "no duplicate cells");
+                assertEquals(0, cells.stream().mapToInt(c -> c[0]).min().orElseThrow());
+                assertEquals(0, cells.stream().mapToInt(c -> c[1]).min().orElseThrow());
+            }
+        }
+        // exact offsets (rotation 0) and a rotated L
+        assertEquals(java.util.Set.of("0,0", "1,0", "2,0", "1,1"),
+                cellSet(Core.shapeCells(PuzzleShape.T4)));
+        assertEquals(java.util.Set.of("0,0", "0,1", "0,2", "1,2"),
+                cellSet(Core.shapeCells(PuzzleShape.L4)));
+        assertEquals(java.util.Set.of("0,0", "1,0", "0,1"),
+                cellSet(Core.puzzleCells(PuzzleShape.L3, 1)));
+        assertEquals(java.util.Set.of("0,0", "1,0"),
+                cellSet(Core.puzzleCells(PuzzleShape.DOMINO, 1)));
+        assertEquals(1, Core.puzzleCells(null, 0).size(), "null shape is a safe SINGLE");
+        // Piece.cellsAt uses the real shape, size stays in sync
+        Piece t = new Piece(1, PieceKind.PUZZLE);
+        t.setPuzzleShape(PuzzleShape.T4);
+        assertEquals(4, t.puzzleSize);
+        assertEquals(cellSet(Core.shapeCells(PuzzleShape.T4)), cellSet(t.cellsAt(0)));
+        // legacy size-only write derives the default shape
+        Piece legacy = new Piece(2, PieceKind.PUZZLE);
+        legacy.puzzleSize = 2;
+        assertEquals(2, legacy.cellCount());
+        assertEquals(PuzzleShape.DOMINO, legacy.puzzleShape);
+        // shape-only write pulls the size along
+        Piece shapeOnly = new Piece(3, PieceKind.PUZZLE);
+        shapeOnly.puzzleShape = PuzzleShape.L4;
+        assertEquals(4, shapeOnly.cellCount());
+        assertEquals(4, shapeOnly.puzzleSize);
+        // copy keeps the shape
+        assertEquals(PuzzleShape.T4, t.copy().puzzleShape);
+    }
+
+    @Test void splitPuzzleAllShapes() {
+        // 4 -> DOMINO+DOMINO, 3 -> DOMINO+SINGLE, 2 -> SINGLE+SINGLE
+        Object[][] cases = {
+                {PuzzleShape.T4, List.of(PuzzleShape.DOMINO, PuzzleShape.DOMINO)},
+                {PuzzleShape.O4, List.of(PuzzleShape.DOMINO, PuzzleShape.DOMINO)},
+                {PuzzleShape.L4, List.of(PuzzleShape.DOMINO, PuzzleShape.DOMINO)},
+                {PuzzleShape.L3, List.of(PuzzleShape.DOMINO, PuzzleShape.SINGLE)},
+                {PuzzleShape.I3, List.of(PuzzleShape.DOMINO, PuzzleShape.SINGLE)},
+                {PuzzleShape.DOMINO, List.of(PuzzleShape.SINGLE, PuzzleShape.SINGLE)},
+        };
+        for (Object[] c : cases) {
+            PuzzleShape shape = (PuzzleShape) c[0];
+            @SuppressWarnings("unchecked")
+            List<PuzzleShape> want = (List<PuzzleShape>) c[1];
+            BackpackData d = new BackpackData();
+            Piece p = new Piece(d.allocPieceId(), PieceKind.PUZZLE);
+            p.setPuzzleShape(shape);
+            p.itemId = "puzzlebackpack:puzzle_piece";
+            Piece sentinel = new Piece(d.allocPieceId(), PieceKind.PUZZLE);
+            d.pieces.add(p); d.pieces.add(sentinel);
+            assertTrue(d.splitPuzzle(p.id), shape.name());
+            List<Piece> tray = d.trayPuzzlePieces();
+            assertEquals(want.size() + 1, tray.size());
+            for (int i = 0; i < want.size(); i++) {
+                assertEquals(want.get(i), tray.get(i).puzzleShape, shape + " part " + i);
+                assertEquals(want.get(i).cellCount, tray.get(i).puzzleSize);
+                assertEquals("puzzlebackpack:puzzle_piece", tray.get(i).itemId);
+            }
+            assertSame(sentinel, tray.get(tray.size() - 1),
+                    "new parts inserted right after the original");
+            assertEquals(shape.cellCount + 1, d.trayPuzzleCells(),
+                    "split conserves cells (+ sentinel)");
+        }
+        BackpackData d = new BackpackData();
+        Piece single = new Piece(d.allocPieceId(), PieceKind.PUZZLE);
+        d.pieces.add(single);
+        assertFalse(d.splitPuzzle(single.id), "SINGLE cannot split");
+    }
+
+    @Test void expansionGrantCellsTable() {
+        assertEquals(0, Core.expansionGrantCells(1, 0));
+        assertEquals(0, Core.expansionGrantCells(30, -3));
+        assertEquals(1, Core.expansionGrantCells(1, 1));
+        assertEquals(2, Core.expansionGrantCells(1, 2));
+        assertEquals(3, Core.expansionGrantCells(1, 3));
+        assertEquals(4, Core.expansionGrantCells(1, 4));
+        assertEquals(5, Core.expansionGrantCells(1, 5), "no 1-cell tail");
+        assertEquals(4, Core.expansionGrantCells(1, 6));
+        assertEquals(4, Core.expansionGrantCells(14, 39));
+        assertEquals(5, Core.expansionGrantCells(15, 39), "+1 from level 15");
+        assertEquals(6, Core.expansionGrantCells(15, 6), "tail at level 15");
+        assertEquals(5, Core.expansionGrantCells(29, 39));
+        assertEquals(6, Core.expansionGrantCells(30, 39), "+1 from level 30");
+        assertEquals(7, Core.expansionGrantCells(30, 7), "tail at level 30");
+        assertEquals(6, Core.expansionGrantCells(30, 8));
+    }
+
+    @Test void grantExpansionPiecesTotalVarietyAndReproducibility() {
+        java.util.Set<PuzzleShape> seen = new java.util.HashSet<>();
+        for (long seed = 0; seed < 200; seed++) {
+            BackpackData d = BackpackData.createStarter(seed);
+            List<Piece> granted = d.grantExpansionPieces();
+            int sum = granted.stream().mapToInt(Piece::cellCount).sum();
+            assertEquals(4, sum, "level 1 grant totals 4, seed " + seed);
+            assertEquals(4, d.trayPuzzleCells());
+            assertEquals(granted, d.trayPuzzlePieces(), "granted pieces are in the tray");
+            for (Piece p : granted) seen.add(p.puzzleShape);
+        }
+        assertTrue(seen.size() >= 3, "shape variety across seeds: " + seen);
+        // same seed/count/level -> same decomposition
+        List<PuzzleShape> a = BackpackData.createStarter(42).grantExpansionPieces()
+                .stream().map(p -> p.puzzleShape).toList();
+        List<PuzzleShape> b = BackpackData.createStarter(42).grantExpansionPieces()
+                .stream().map(p -> p.puzzleShape).toList();
+        assertEquals(a, b);
+        // level scaling and remaining tail
+        BackpackData mid = BackpackData.createStarter(1);
+        mid.level = 15;
+        assertEquals(5, mid.grantExpansionPieces().stream().mapToInt(Piece::cellCount).sum());
+        BackpackData late = BackpackData.createStarter(1);
+        late.level = 30;
+        assertEquals(6, late.grantExpansionPieces().stream().mapToInt(Piece::cellCount).sum());
+        BackpackData tail = BackpackData.createStarter(1);
+        tail.unlockFirstCells(49); // remaining 5 at level 1
+        assertEquals(5, tail.grantExpansionPieces().stream().mapToInt(Piece::cellCount).sum());
+        BackpackData last = BackpackData.createStarter(1);
+        last.unlockFirstCells(53);
+        List<Piece> one = last.grantExpansionPieces();
+        assertEquals(1, one.size());
+        assertEquals(PuzzleShape.SINGLE, one.get(0).puzzleShape);
+        BackpackData full = BackpackData.createStarter(1);
+        full.unlockFirstCells(54);
+        assertTrue(full.grantExpansionPieces().isEmpty(), "full board grants nothing");
+    }
+
+    @Test void chooseUpgradeBackpackTrayTotalEqualsGrant() {
+        for (int level : new int[]{1, 15, 30}) {
+            BackpackData d = BackpackData.createStarter(7);
+            d.level = level;
+            int grant = d.nextStageGain();
+            int unlocked = d.unlockedCount();
+            assertTrue(pick(d, UpgradeCard.BACKPACK));
+            assertEquals(grant, d.trayPuzzleCells(), "level " + level);
+            assertEquals(unlocked, d.unlockedCount(), "unlock happens on drag only");
+        }
+    }
+
+    @Test void bonusMaterialsPerCard() {
+        // card -> bonus item/count (supplement design)
+        Object[][] cases = {
+                {UpgradeCard.GEAR, "minecraft:redstone", 8},
+                {UpgradeCard.MIRROR, "minecraft:iron_ingot", 4},
+                {UpgradeCard.HOURGLASS, "minecraft:redstone", 8},
+                {UpgradeCard.BLADE, "minecraft:iron_ingot", 4},
+                {UpgradeCard.MINER, "minecraft:coal", 16},
+                {UpgradeCard.HARVEST, "minecraft:bone", 8},
+                {UpgradeCard.FRUGAL, "minecraft:bone", 8},
+                {UpgradeCard.LOOP_SPEED, "minecraft:redstone", 4},
+                {UpgradeCard.LOOP_SPEED_8, "minecraft:redstone", 4},
+                {UpgradeCard.VITALITY, "minecraft:bone", 4},
+                {UpgradeCard.KILLING, "minecraft:bone", 8},
+                {UpgradeCard.REPAIR, "minecraft:iron_ingot", 2},
+        };
+        for (Object[] c : cases) {
+            UpgradeCard card = (UpgradeCard) c[0];
+            BackpackData d = BackpackData.createStarter(3);
+            d.level = 10; // KILLING gate
+            for (PouchSlot s : d.pouch) s.clear();
+            Piece sword = d.gridPieces().stream().filter(p -> p.kind == PieceKind.SWORD)
+                    .findFirst().orElseThrow();
+            sword.durability -= 5; // REPAIR availability
+            assertTrue(pick(d, card), card.name());
+            assertEquals(c[2], d.pouchCount((String) c[1]),
+                    card + " bonus " + c[1] + " x" + c[2]);
+        }
+    }
+
+    @Test void bonusMergesGridPieceAndStrandsWhenPouchFull() {
+        // grid material piece absorbs the bonus, pouch untouched
+        BackpackData d = BackpackData.createStarter(3);
+        Piece red = new Piece(990, PieceKind.MATERIAL);
+        red.material = Material.REDSTONE; red.itemId = "minecraft:redstone";
+        red.inGrid = true; red.x = 6; red.y = 2; red.count = 1;
+        d.pieces.add(red);
+        assertTrue(pick(d, UpgradeCard.GEAR)); // + redstone x8
+        assertEquals(9, red.count);
+        assertEquals(0, d.pouchCount("minecraft:redstone"));
+        // pouch full and no grid piece: bonus strands, never vanishes
+        BackpackData e = BackpackData.createStarter(3);
+        for (PouchSlot s : e.pouch) s.clear();
+        for (String item : new String[]{"minecraft:stone", "minecraft:dirt",
+                "minecraft:sand", "minecraft:gravel", "minecraft:oak_log",
+                "minecraft:apple"})
+            assertEquals(0, e.pouchAdd(item, 64, 64));
+        assertTrue(pick(e, UpgradeCard.BLADE)); // + iron x4
+        assertEquals(0, e.pouchCount("minecraft:iron_ingot"));
+        assertTrue(e.strandedPieces().stream().anyMatch(p ->
+                        p.kind == PieceKind.MATERIAL && p.material == Material.IRON
+                                && p.count == 4 && p.itemId.equals("minecraft:iron_ingot")),
+                "overflow bonus kept as stranded MATERIAL piece");
+    }
+
+    @Test void miningTotalTicksFloorCapAndProgress() {
+        assertEquals(16, Core.ATTACK_ANIM_TICKS);
+        assertEquals(7, Core.ATTACK_HIT_TICK);
+        assertEquals(1, Core.miningTotalTicks(0f, 2f, 1f), "instant break");
+        assertEquals(1, Core.miningTotalTicks(-1f, 2f, 1f));
+        // stone hardness 1.5, wooden pick speed 2: vanilla 22.5, x1.25 -> 29
+        assertEquals(29, Core.miningTotalTicks(1.5f, 2f, 1f));
+        // very fast tool still floors at the animation length
+        assertEquals(16, Core.miningTotalTicks(0.5f, 12f, 1f));
+        // speed <= 0 counts as 1: hardness 1 -> ceil(30 x1.25) = 38
+        assertEquals(38, Core.miningTotalTicks(1f, 0f, 1f));
+        assertEquals(38, Core.miningTotalTicks(1f, 1f, 0f), "multiplier <= 0 counts as 1");
+        assertEquals(3600, Core.miningTotalTicks(10000f, 1f, 1f), "cap");
+        assertEquals(0f, Core.miningProgress(0, 16), 1e-6);
+        assertEquals(0.5f, Core.miningProgress(8, 16), 1e-6);
+        assertEquals(1f, Core.miningProgress(20, 16), 1e-6);
+        assertEquals(0f, Core.miningProgress(-5, 16), 1e-6);
     }
 }

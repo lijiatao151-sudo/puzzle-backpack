@@ -29,9 +29,26 @@ import java.util.UUID;
  * themselves). Every AUTO grid tool of every visible player orbits in
  * rings (8 per ring, outer rings wider/higher, slight bob, tangent
  * facing); MANUAL / DISABLED tools never orbit. Broken tools droop
- * low and slow (supplement design). On a strike packet the tool lunges
- * from its orbit slot to the target/block and back over ~0.36s
- * (client-side interpolation only; server logic is untouched).
+ * low and slow (supplement design).
+ *
+ * Strike animation (0.9.0, purely client-side interpolation; the
+ * server settles damage/breaks on its own ticks):
+ *  - mode 0 attack, duration Core.ATTACK_ANIM_TICKS*50 = 800ms in
+ *    three phases: 0-45% accelerate out to the target (ease-out, the
+ *    blade arrives as the server hit lands at ATTACK_HIT_TICK),
+ *    45-60% hit pause with a fast tilt sweep and a small overshoot
+ *    past the target, 60-100% return to the orbit slot (ease-in-out).
+ *    Two afterimages trail the tool at t-70ms / t-140ms, drawn
+ *    smaller from the same pose function.
+ *  - mode 1 mining, duration = total dig ticks * 50: 250ms flight to
+ *    a knock point on the player side of the block, then it stays
+ *    there knocking (sin oscillation along the player->block axis,
+ *    300ms period, 0.16 amplitude, tilt swinging with it) and returns
+ *    over the last 250ms as the block breaks.
+ *  - mode 2 cancel: fly back home over 250ms from the last rendered
+ *    position (mining aborted/finished early), never snap.
+ * Manual tools animate the same way from in front of the player
+ * instead of an orbit slot. Strikes expire by their own duration.
  *
  * State comes from OrbitPacket broadcasts (sent only when a player's
  * AUTO tool list changes); the local player falls back to ClientData
@@ -40,21 +57,42 @@ import java.util.UUID;
 public final class OrbitClient {
     private OrbitClient() {}
 
+    // Strike modes, mirroring ModNetwork.StrikePacket (kept as plain
+    // ints here so the client never loads the network class).
+    private static final int MODE_ATTACK = 0;
+    private static final int MODE_MINING = 1;
+    private static final int MODE_CANCEL = 2;
+    private static final long CANCEL_MS = 250;
+    private static final long MINING_FLIGHT_MS = 250;
+
     private static final class Strike {
         final long startMs;
-        final int entityId;      // >=0: lunge at entity
-        final BlockPos block;    // non-null: lunge at block
+        final int entityId;      // >=0: strike at entity
+        final BlockPos block;    // non-null: knock at block
         final String itemId;     // manual tools do not orbit; render one-off
         final String tag;
+        final int mode;
+        final long durationMs;
         ItemStack stack;         // built once, not re-parsed every frame
-        Strike(int entityId, BlockPos block, String itemId, String tag) {
+        Vec3 lastPos;            // last rendered position (cancel origin)
+        float lastTilt = 45.0f;
+        Vec3 lastTarget;         // target point, kept if it dies mid-swing
+        Vec3 fromPos;            // cancel only: where the return starts
+        float fromTilt = 45.0f;
+        Strike(int entityId, BlockPos block, String itemId, String tag,
+               int mode, long durationMs) {
             this.startMs = System.currentTimeMillis();
             this.entityId = entityId; this.block = block;
             this.itemId = itemId; this.tag = tag;
+            this.mode = mode;
+            this.durationMs = Math.max(1, durationMs);
         }
     }
 
-    private static final long STRIKE_MS = 360;
+    /** One evaluated animation pose; focus is what the tool faces
+     *  (null on the cancel return, keep the home facing). */
+    private record Anim(Vec3 pos, float tilt, Vec3 focus) {}
+
     private static final Map<UUID, List<OrbitEntry>> ORBITS = new HashMap<>();
     /** Players whose orbit list is known (incl. known-empty). */
     private static final java.util.Set<UUID> KNOWN = new java.util.HashSet<>();
@@ -71,9 +109,27 @@ public final class OrbitClient {
     }
 
     public static void strike(UUID player, int pieceId, int entityId, BlockPos block,
-                              String itemId, String tag) {
-        STRIKES.put(new StrikeKey(player, pieceId),
-                new Strike(entityId, block, itemId, tag));
+                              String itemId, String tag, int mode, int durationMs) {
+        StrikeKey key = new StrikeKey(player, pieceId);
+        if (mode == MODE_CANCEL) {
+            // Return from wherever the tool currently is. The cancel
+            // packet carries no item, so keep the running strike's
+            // identity (manual tools need it to render the return).
+            Strike current = STRIKES.get(key);
+            if (current == null || current.lastPos == null) {
+                STRIKES.remove(key); // never left home: nothing to fly back
+                return;
+            }
+            Strike back = new Strike(-1, null, current.itemId, current.tag,
+                    MODE_CANCEL, CANCEL_MS);
+            back.fromPos = current.lastPos;
+            back.fromTilt = current.lastTilt;
+            back.lastPos = current.lastPos;
+            back.stack = current.stack;
+            STRIKES.put(key, back);
+            return;
+        }
+        STRIKES.put(key, new Strike(entityId, block, itemId, tag, mode, durationMs));
     }
 
     public static void reset() {
@@ -113,6 +169,7 @@ public final class OrbitClient {
         Vec3 cam = mc.gameRenderer.getMainCamera().getPosition();
         // Game time, not wall clock: pausing freezes the orbit.
         double time = (mc.level.getGameTime() + partial) / 20.0;
+        long now = System.currentTimeMillis();
         PoseStack pose = e.getPoseStack();
         MultiBufferSource.BufferSource buffers = mc.renderBuffers().bufferSource();
         boolean drew = false;
@@ -124,12 +181,15 @@ public final class OrbitClient {
         for (Player player : mc.level.players()) PRESENT.add(player.getUUID());
         ORBITS.keySet().retainAll(PRESENT);
         KNOWN.retainAll(PRESENT);
+        // A long mining knock of a player who left must not resume
+        // mid-air if they reappear inside its duration.
+        STRIKES.keySet().removeIf(k -> !PRESENT.contains(k.player()));
 
         for (Player player : mc.level.players()) {
             if (player.isSpectator() || player.isCreative() || !player.isAlive()) continue;
             if (player.distanceToSqr(mc.player) > 64 * 64) continue; // distance cull
             List<OrbitEntry> tools = entriesFor(mc, player);
-            drew |= renderManualStrikes(mc, player, tools, partial, cam, pose, buffers);
+            drew |= renderManualStrikes(mc, player, tools, partial, now, cam, pose, buffers);
             if (tools.isEmpty()) continue;
             double px = Mth.lerp(partial, player.xo, player.getX());
             double py = Mth.lerp(partial, player.yo, player.getY());
@@ -152,29 +212,31 @@ public final class OrbitClient {
                 double height = Core.orbitHeight(ring)
                         + Math.sin(time * 3.0 + i * 1.3) * 0.1
                         - (entry.broken ? 0.55 : 0.0);
-                Vec3 pos = new Vec3(px + Math.cos(angle) * radius,
+                Vec3 home = new Vec3(px + Math.cos(angle) * radius,
                         py + height, pz + Math.sin(angle) * radius);
                 float yaw = (float) -Math.toDegrees(angle);
                 float tilt = entry.broken ? 105.0f : 45.0f;
+                Vec3 pos = home;
 
-                // Strike lunge: out to the target and back, eased.
+                // Strike animation overrides the orbit slot until it
+                // expires (broken tools just droop, as before).
                 StrikeKey strikeKey = new StrikeKey(player.getUUID(), entry.pieceId);
                 Strike strike = STRIKES.get(strikeKey);
+                Anim anim = null;
+                long elapsed = 0;
                 if (strike != null && !entry.broken) {
-                    double t = (System.currentTimeMillis() - strike.startMs)
-                            / (double) STRIKE_MS;
-                    if (t >= 1.0) {
+                    elapsed = now - strike.startMs;
+                    if (elapsed >= strike.durationMs) {
                         STRIKES.remove(strikeKey);
+                        strike = null;
                     } else {
-                        Vec3 target = strikeTarget(mc, strike, partial);
-                        if (target != null) {
-                            double f = Math.sin(Math.PI * t);
-                            f = f * f * (3 - 2 * f); // smoothstep
-                            pos = pos.lerp(target, f * 0.92);
-                            double dx = target.x - pos.x, dz = target.z - pos.z;
-                            if (dx * dx + dz * dz > 1.0e-4)
-                                yaw = (float) Math.toDegrees(Math.atan2(-dx, dz));
-                            tilt = 45.0f + (float) (f * 55.0);
+                        anim = strikeAnim(mc, player, strike, home, partial, elapsed);
+                        if (anim != null) {
+                            pos = anim.pos();
+                            tilt = anim.tilt();
+                            if (anim.focus() != null) yaw = yawToward(pos, anim.focus(), yaw);
+                            strike.lastPos = pos;
+                            strike.lastTilt = tilt;
                         }
                     }
                 }
@@ -183,34 +245,31 @@ public final class OrbitClient {
                     entry.stack = com.dafeiyu.puzzlebackpack.util.PieceItems
                             .stackOf(entry.itemId, 1, entry.tag);
                 if (entry.stack.isEmpty()) continue;
-                int light = LevelRenderer.getLightColor(mc.level,
-                        BlockPos.containing(pos));
                 float scale = Core.orbitScale(total, ring);
-                pose.pushPose();
-                pose.translate(pos.x - cam.x, pos.y - cam.y, pos.z - cam.z);
-                pose.mulPose(Axis.YP.rotationDegrees(yaw));
-                pose.mulPose(Axis.ZP.rotationDegrees(tilt));
-                pose.scale(scale, scale, scale);
-                mc.getItemRenderer().renderStatic(entry.stack,
-                        ItemDisplayContext.GROUND, light,
-                        OverlayTexture.NO_OVERLAY, pose, buffers, mc.level, 0);
-                pose.popPose();
-                drew = true;
+                drew |= drawTool(mc, entry.stack, pos, yaw, tilt, scale, cam, pose, buffers);
+                // Attack afterimages: the same pose 70/140ms ago,
+                // smaller, so the swing reads as a fast arc.
+                if (anim != null && strike != null && strike.mode == MODE_ATTACK) {
+                    drew |= drawAfterimages(mc, player, strike, entry.stack, home,
+                            partial, elapsed, scale, cam, pose, buffers);
+                }
             }
         }
         if (drew) buffers.endBatch();
-        // Prune expired strikes every frame (manual strikes and strikes
-        // of players who left are not removed by the orbit loop).
-        long now = System.currentTimeMillis();
-        STRIKES.values().removeIf(s -> now - s.startMs > STRIKE_MS);
+        // Prune expired strikes every frame, each by its own duration
+        // (manual strikes and strikes of culled players are not
+        // removed by the orbit loop above).
+        STRIKES.values().removeIf(s -> now - s.startMs > s.durationMs);
     }
 
-    /** Manual tools do not orbit, but their hit still lunges once. */
+    /** Manual tools do not orbit, but their strike still animates
+     *  once, out from in front of the player and back. */
     private static boolean renderManualStrikes(Minecraft mc, Player player,
                                                List<OrbitEntry> orbiting, float partial,
-                                               Vec3 cam, PoseStack pose,
+                                               long now, Vec3 cam, PoseStack pose,
                                                MultiBufferSource.BufferSource buffers) {
         boolean drew = false;
+        Vec3 home = manualHome(player, partial);
         for (Map.Entry<StrikeKey, Strike> en : STRIKES.entrySet()) {
             if (!en.getKey().player().equals(player.getUUID())) continue;
             int pieceId = en.getKey().pieceId();
@@ -219,47 +278,192 @@ public final class OrbitClient {
             if (isOrbiting) continue; // orbit loop already animates it
             Strike strike = en.getValue();
             if (strike.itemId == null || strike.itemId.isEmpty()) continue;
-            double t = (System.currentTimeMillis() - strike.startMs) / (double) STRIKE_MS;
-            if (t >= 1.0) continue;
-            Vec3 target = strikeTarget(mc, strike, partial);
-            if (target == null) continue;
-            Vec3 from = new Vec3(
-                    Mth.lerp(partial, player.xo, player.getX()),
-                    Mth.lerp(partial, player.yo, player.getY()) + 1.2,
-                    Mth.lerp(partial, player.zo, player.getZ()));
-            double f = Math.sin(Math.PI * t);
-            f = f * f * (3 - 2 * f);
-            Vec3 pos = from.lerp(target, f * 0.92);
+            long elapsed = now - strike.startMs;
+            if (elapsed >= strike.durationMs) continue; // pruned after render
+            Anim anim = strikeAnim(mc, player, strike, home, partial, elapsed);
+            if (anim == null) continue;
             if (strike.stack == null)
                 strike.stack = com.dafeiyu.puzzlebackpack.util.PieceItems
                         .stackOf(strike.itemId, 1, strike.tag);
-            ItemStack stack = strike.stack;
-            if (stack.isEmpty()) continue;
-            int light = LevelRenderer.getLightColor(mc.level, BlockPos.containing(pos));
-            pose.pushPose();
-            pose.translate(pos.x - cam.x, pos.y - cam.y, pos.z - cam.z);
-            double dx = target.x - pos.x, dz = target.z - pos.z;
-            if (dx * dx + dz * dz > 1.0e-4)
-                pose.mulPose(Axis.YP.rotationDegrees(
-                        (float) Math.toDegrees(Math.atan2(-dx, dz))));
-            pose.mulPose(Axis.ZP.rotationDegrees(45.0f + (float) (f * 55.0)));
-            pose.scale(0.7f, 0.7f, 0.7f);
-            mc.getItemRenderer().renderStatic(stack, ItemDisplayContext.GROUND,
-                    light, OverlayTexture.NO_OVERLAY, pose, buffers, mc.level, 0);
-            pose.popPose();
-            drew = true;
+            if (strike.stack.isEmpty()) continue;
+            Vec3 pos = anim.pos();
+            float yaw = anim.focus() != null
+                    ? yawToward(pos, anim.focus(), player.getYRot())
+                    : player.getYRot();
+            strike.lastPos = pos;
+            strike.lastTilt = anim.tilt();
+            drew |= drawTool(mc, strike.stack, pos, yaw, anim.tilt(), 0.7f,
+                    cam, pose, buffers);
+            if (strike.mode == MODE_ATTACK)
+                drew |= drawAfterimages(mc, player, strike, strike.stack, home,
+                        partial, elapsed, 0.7f, cam, pose, buffers);
         }
         return drew;
+    }
+
+    /** Where a manual tool's strike starts/ends: just in front of the
+     *  player's chest, along their facing. */
+    private static Vec3 manualHome(Player player, float partial) {
+        double x = Mth.lerp(partial, player.xo, player.getX());
+        double y = Mth.lerp(partial, player.yo, player.getY()) + 1.2;
+        double z = Mth.lerp(partial, player.zo, player.getZ());
+        double yaw = Math.toRadians(player.getYRot());
+        return new Vec3(x - Math.sin(yaw) * 0.7, y, z + Math.cos(yaw) * 0.7);
+    }
+
+    private static boolean drawAfterimages(Minecraft mc, Player player, Strike strike,
+                                           ItemStack stack, Vec3 home, float partial,
+                                           long elapsed, float scale, Vec3 cam,
+                                           PoseStack pose,
+                                           MultiBufferSource.BufferSource buffers) {
+        boolean drew = false;
+        // Older = smaller. Poses come from the same strikeAnim the
+        // tool itself used, evaluated at t-70ms / t-140ms.
+        long[] lags = {70, 140};
+        float[] scales = {0.72f, 0.5f};
+        for (int i = 0; i < lags.length; i++) {
+            long ghostElapsed = elapsed - lags[i];
+            if (ghostElapsed < 0) continue;
+            Anim ghost = strikeAnim(mc, player, strike, home, partial, ghostElapsed);
+            if (ghost == null) continue;
+            float yaw = ghost.focus() != null
+                    ? yawToward(ghost.pos(), ghost.focus(), player.getYRot())
+                    : player.getYRot();
+            drew |= drawTool(mc, stack, ghost.pos(), yaw, ghost.tilt(),
+                    scale * scales[i], cam, pose, buffers);
+        }
+        return drew;
+    }
+
+    private static boolean drawTool(Minecraft mc, ItemStack stack, Vec3 pos,
+                                    float yaw, float tilt, float scale, Vec3 cam,
+                                    PoseStack pose,
+                                    MultiBufferSource.BufferSource buffers) {
+        int light = LevelRenderer.getLightColor(mc.level, BlockPos.containing(pos));
+        pose.pushPose();
+        pose.translate(pos.x - cam.x, pos.y - cam.y, pos.z - cam.z);
+        pose.mulPose(Axis.YP.rotationDegrees(yaw));
+        pose.mulPose(Axis.ZP.rotationDegrees(tilt));
+        pose.scale(scale, scale, scale);
+        mc.getItemRenderer().renderStatic(stack,
+                ItemDisplayContext.GROUND, light,
+                OverlayTexture.NO_OVERLAY, pose, buffers, mc.level, 0);
+        pose.popPose();
+        return true;
+    }
+
+    private static float yawToward(Vec3 from, Vec3 to, float fallback) {
+        double dx = to.x - from.x, dz = to.z - from.z;
+        if (dx * dx + dz * dz <= 1.0e-4) return fallback;
+        return (float) Math.toDegrees(Math.atan2(-dx, dz));
+    }
+
+    private static double clamp01(double v) {
+        return v < 0 ? 0 : v > 1 ? 1 : v;
+    }
+
+    private static double easeOutCubic(double t) {
+        double u = 1.0 - clamp01(t);
+        return 1.0 - u * u * u;
+    }
+
+    private static double easeInOut(double t) {
+        t = clamp01(t);
+        return t * t * (3 - 2 * t); // smoothstep
+    }
+
+    /**
+     * Evaluate a strike's pose elapsedMs into its animation. home is
+     * the orbit slot (auto) or player-front point (manual) for this
+     * frame, so returns track the moving player. Returns null when
+     * there is nothing sensible to draw (target never seen).
+     */
+    private static Anim strikeAnim(Minecraft mc, Player player, Strike s, Vec3 home,
+                                   float partial, long elapsedMs) {
+        if (s.mode == MODE_CANCEL) {
+            if (s.fromPos == null) return null;
+            double f = easeInOut(elapsedMs / (double) s.durationMs);
+            return new Anim(s.fromPos.lerp(home, f),
+                    (float) (s.fromTilt + (45.0 - s.fromTilt) * f), null);
+        }
+        Vec3 target = strikeTarget(mc, s, partial);
+        if (target == null) return null;
+        if (s.mode == MODE_MINING) return miningAnim(player, s, home, partial, elapsedMs, target);
+        return attackAnim(s, home, elapsedMs, target);
+    }
+
+    /** Attack: 0-45% fly out (ease-out, arrives as the server hit
+     *  lands), 45-60% hit pause + tilt sweep + small overshoot,
+     *  60-100% return home (ease-in-out). */
+    private static Anim attackAnim(Strike s, Vec3 home, long elapsedMs, Vec3 target) {
+        double t = clamp01(elapsedMs / (double) s.durationMs);
+        if (t < 0.45) {
+            double f = easeOutCubic(t / 0.45);
+            return new Anim(home.lerp(target, f),
+                    (float) (45.0 + 55.0 * f), target);
+        }
+        if (t < 0.60) {
+            double u = (t - 0.45) / 0.15;
+            // Overshoot a little past the target and settle back,
+            // tilt sweeping fast through the hit.
+            Vec3 dir = target.subtract(home);
+            double len = dir.length();
+            Vec3 pos = len > 1.0e-4
+                    ? target.add(dir.scale(Math.sin(Math.PI * u) * 0.35 / len))
+                    : target;
+            return new Anim(pos, (float) (100.0 - 90.0 * easeOutCubic(u)), target);
+        }
+        double f = easeInOut((t - 0.60) / 0.40);
+        return new Anim(target.lerp(home, f),
+                (float) (10.0 + 35.0 * f), target);
+    }
+
+    /** Mining: 250ms flight to the knock point (block centre shifted
+     *  0.55 toward the player), sustained knocking there (300ms sin
+     *  oscillation along the player->block axis, amplitude 0.16, tilt
+     *  swinging), return over the final 250ms. The knock pose is
+     *  evaluated for every elapsed value and the flight/return phases
+     *  blend home<->knock pose, so there is no snap at the seams. */
+    private static Anim miningAnim(Player player, Strike s, Vec3 home, float partial,
+                                   long elapsedMs, Vec3 blockCenter) {
+        Vec3 chest = new Vec3(
+                Mth.lerp(partial, player.xo, player.getX()),
+                Mth.lerp(partial, player.yo, player.getY()) + 1.2,
+                Mth.lerp(partial, player.zo, player.getZ()));
+        Vec3 toPlayer = chest.subtract(blockCenter);
+        double len = toPlayer.length();
+        Vec3 axis = len > 1.0e-4 ? toPlayer.scale(1.0 / len) : new Vec3(0, 0, 1);
+        Vec3 knockPoint = blockCenter.add(axis.scale(0.55));
+        // Knock oscillation along player->block (-axis): the tool
+        // lunges into the block face and recoils, tilt with it.
+        double phase = Math.PI * 2 * elapsedMs / 300.0;
+        Vec3 knockPos = knockPoint.add(axis.scale(-Math.sin(phase) * 0.16));
+        float knockTilt = (float) (75.0 + Math.cos(phase) * 30.0);
+
+        if (elapsedMs < MINING_FLIGHT_MS) {
+            double f = easeOutCubic(elapsedMs / (double) MINING_FLIGHT_MS);
+            return new Anim(home.lerp(knockPos, f),
+                    (float) (45.0 + (knockTilt - 45.0) * f), blockCenter);
+        }
+        long returnStart = s.durationMs - MINING_FLIGHT_MS;
+        if (elapsedMs > returnStart && returnStart > MINING_FLIGHT_MS) {
+            double f = easeInOut((elapsedMs - returnStart) / (double) MINING_FLIGHT_MS);
+            return new Anim(knockPos.lerp(home, f),
+                    (float) (knockTilt + (45.0 - knockTilt) * f), blockCenter);
+        }
+        return new Anim(knockPos, knockTilt, blockCenter);
     }
 
     private static Vec3 strikeTarget(Minecraft mc, Strike strike, float partial) {
         if (strike.block != null) return Vec3.atCenterOf(strike.block);
         Entity target = mc.level.getEntity(strike.entityId);
-        if (target == null || !target.isAlive()) return null;
+        if (target == null || !target.isAlive())
+            return strike.lastTarget; // died mid-swing: finish the arc there
         double x = Mth.lerp(partial, target.xo, target.getX());
         double y = Mth.lerp(partial, target.yo, target.getY())
                 + target.getBbHeight() * 0.6;
         double z = Mth.lerp(partial, target.zo, target.getZ());
-        return new Vec3(x, y, z);
+        strike.lastTarget = new Vec3(x, y, z);
+        return strike.lastTarget;
     }
 }

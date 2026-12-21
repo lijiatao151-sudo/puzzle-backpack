@@ -106,4 +106,44 @@ class ServerLogicTest {
         assertFalse(com.dafeiyu.puzzlebackpack.storage.PlayerData
                 .isPredictableSeed(id.getLeastSignificantBits(), null));
     }
+
+    @Test void ghostDropJoinCancelledOnlyWhenFullyPouched() {
+        // Fully routed: cancel the join, no ghost entity.
+        assertTrue(Core.cancelDropJoin(0));
+        // Partial / full pouch: remainder joins as a real, pickable drop.
+        assertFalse(Core.cancelDropJoin(1));
+        assertFalse(Core.cancelDropJoin(64));
+        // Pouch math behind it: full pouch leaves the whole drop,
+        // 63/64 cobblestone leaves exactly the overflow.
+        BackpackData d = new BackpackData();
+        for (int i = 0; i < Core.POUCH_SLOTS; i++)
+            assertEquals(0, d.pouchAdd("minecraft:dirt", 64, 64));
+        assertEquals(1, d.pouchAdd("minecraft:cobblestone", 1, 64));
+        BackpackData d2 = new BackpackData();
+        for (int i = 0; i < Core.POUCH_SLOTS - 1; i++)
+            assertEquals(0, d2.pouchAdd("minecraft:dirt", 64, 64));
+        assertEquals(0, d2.pouchAdd("minecraft:cobblestone", 63, 64));
+        assertEquals(1, d2.pouchAdd("minecraft:cobblestone", 2, 64));
+        assertEquals(64, d2.pouchCount("minecraft:cobblestone"));
+    }
+
+    @Test void ceilingStoneInFaceReachIsDiggable() {
+        // Eyes at y=64.62, stone ceiling face at y=69 (4.38 away):
+        // feet-to-centre was ~6.5 and rejected; eye-to-box accepts.
+        assertTrue(Core.blockReachOk(0.5, 64.62, 0.5, 0, 69, 0, 5.5));
+        // Wall stone 5 blocks ahead at eye level: face 4.5 away.
+        assertTrue(Core.blockReachOk(0.5, 65.62, 0.5, 5, 65, 0, 5.5));
+        // Genuinely out of reach still rejected.
+        assertFalse(Core.blockReachOk(0.5, 65.62, 0.5, 8, 65, 0, 5.5));
+        assertFalse(Core.blockReachOk(0.5, 64.62, 0.5, 0, 72, 0, 5.5));
+    }
+
+    @Test void stoneMiningDurationIsVisibleNotInstant() {
+        // Stone hardness 1.5, wooden pick speed 2: ~29 ticks of
+        // knocking + cracks, not a couple of ticks.
+        int ticks = Core.miningTotalTicks(1.5f, 2.0f, 1.0f);
+        assertTrue(ticks >= 20 && ticks <= 40, "stone ticks=" + ticks);
+        // Soft dirt still gets the 16-tick floor.
+        assertEquals(16, Core.miningTotalTicks(0.5f, 2.0f, 1.0f));
+    }
 }

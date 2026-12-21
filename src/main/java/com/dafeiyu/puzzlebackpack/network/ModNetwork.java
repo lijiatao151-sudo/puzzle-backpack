@@ -3,6 +3,7 @@ package com.dafeiyu.puzzlebackpack.network;
 import com.dafeiyu.puzzlebackpack.PuzzleBackpackMod;
 import com.dafeiyu.puzzlebackpack.client.ClientData;
 import com.dafeiyu.puzzlebackpack.client.OrbitClient;
+import com.dafeiyu.puzzlebackpack.core.Core;
 import com.dafeiyu.puzzlebackpack.core.Core.BackpackData;
 import com.dafeiyu.puzzlebackpack.core.Core.Piece;
 import com.dafeiyu.puzzlebackpack.server.ServerActions;
@@ -28,7 +29,9 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Supplier;
 
 public final class ModNetwork {
-    private static final String PROTOCOL = "4"; // pouch-to-grid drag action
+    // "5": StrikePacket gained mode + durationMs (timed attack swing /
+    // sustained mining knock / cancel-return), see StrikePacket.
+    private static final String PROTOCOL = "5";
     // Created in register() (common setup), not at class-init: loading
     // this class for its packet codecs must not touch the network
     // registry before FML is ready for it.
@@ -137,23 +140,45 @@ public final class ModNetwork {
         }
     }
 
-    /** Tool lunge animation trigger (entity target or block target). */
+    /**
+     * Tool flight animation trigger. Timing is server-authoritative:
+     * the packet is sent when the swing/dig STARTS and durationMs is
+     * how long the client animates, so the visible hit lines up with
+     * the server settling it part-way through (attack: damage lands
+     * Core.ATTACK_HIT_TICK ticks into the Core.ATTACK_ANIM_TICKS swing;
+     * mining: the block breaks when the knock duration elapses).
+     * Modes: 0 = attack swing at an entity, 1 = sustained mining knock
+     * at a block for durationMs, 2 = cancel: fly back to the orbit
+     * slot / player front from wherever the tool currently is.
+     */
     public static final class StrikePacket {
+        public static final int MODE_ATTACK = 0;
+        public static final int MODE_MINING = 1;
+        public static final int MODE_CANCEL = 2;
         public final UUID player;
         public final int pieceId;
-        public final int entityId;   // >=0 entity, -1 block
-        public final BlockPos block; // null for entity strikes
+        public final int entityId;   // >=0 entity, -1 block / cancel
+        public final BlockPos block; // null for entity strikes / cancel
         public final String itemId;  // for manual tools that do not orbit
         public final String tag;
+        public final int mode;
+        public final int durationMs;
         public StrikePacket(UUID player, int pieceId, int entityId, BlockPos block) {
             this(player, pieceId, entityId, block, "", "");
         }
         public StrikePacket(UUID player, int pieceId, int entityId, BlockPos block,
                             String itemId, String tag) {
+            this(player, pieceId, entityId, block, itemId, tag,
+                    MODE_ATTACK, Core.ATTACK_ANIM_TICKS * 50);
+        }
+        public StrikePacket(UUID player, int pieceId, int entityId, BlockPos block,
+                            String itemId, String tag, int mode, int durationMs) {
             this.player = player; this.pieceId = pieceId;
             this.entityId = entityId; this.block = block;
             this.itemId = itemId == null ? "" : itemId;
             this.tag = tag == null ? "" : tag;
+            this.mode = mode;
+            this.durationMs = durationMs;
         }
         static void encode(StrikePacket p, FriendlyByteBuf buf) {
             buf.writeUUID(p.player);
@@ -163,21 +188,30 @@ public final class ModNetwork {
             if (p.block != null) buf.writeBlockPos(p.block);
             buf.writeUtf(safeItemId(p.itemId));
             buf.writeUtf(safeTag(p.tag));
+            buf.writeVarInt(p.mode);
+            buf.writeVarInt(p.durationMs);
         }
         static StrikePacket decode(FriendlyByteBuf buf) {
             UUID player = buf.readUUID();
             int pieceId = buf.readVarInt();
             int entityId = buf.readVarInt();
             BlockPos block = buf.readBoolean() ? buf.readBlockPos() : null;
+            String itemId = buf.readUtf(256);
+            String tag = buf.readUtf(8192);
+            // Clamp hostile/corrupt values: an unknown mode degrades to
+            // a plain attack swing, duration to a sane animation span.
+            int mode = buf.readVarInt();
+            if (mode < MODE_ATTACK || mode > MODE_CANCEL) mode = MODE_ATTACK;
+            int durationMs = Math.max(1, Math.min(60_000, buf.readVarInt()));
             return new StrikePacket(player, pieceId, entityId, block,
-                    buf.readUtf(256), buf.readUtf(8192));
+                    itemId, tag, mode, durationMs);
         }
         static void handle(StrikePacket p, Supplier<NetworkEvent.Context> ctx) {
             NetworkEvent.Context c = ctx.get();
             c.enqueueWork(() -> net.minecraftforge.fml.DistExecutor.unsafeRunWhenOn(
                     net.minecraftforge.api.distmarker.Dist.CLIENT,
                     () -> () -> OrbitClient.strike(p.player, p.pieceId, p.entityId, p.block,
-                            p.itemId, p.tag)));
+                            p.itemId, p.tag, p.mode, p.durationMs)));
             c.setPacketHandled(true);
         }
     }
@@ -253,18 +287,46 @@ public final class ModNetwork {
                 new OrbitPacket(target, List.of()));
     }
 
-    public static void strikeEntity(ServerPlayer player, Piece piece, int entityId) {
+    private static String itemIdOf(Piece piece) {
         String itemId = piece.itemId;
         if (itemId == null || itemId.isEmpty())
             itemId = PieceItems.idOf(PieceItems.iconStack(piece));
-        CHANNEL.send(PacketDistributor.TRACKING_ENTITY_AND_SELF.with(() -> player),
-                new StrikePacket(player.getUUID(), piece.id, entityId, null,
-                        itemId, piece.tag));
+        return itemId;
     }
 
-    public static void strikeBlock(ServerPlayer player, int pieceId, BlockPos pos) {
+    /** Attack swing START (mode 0): the full Core.ATTACK_ANIM_TICKS
+     *  animation plays while the server settles the hit at
+     *  Core.ATTACK_HIT_TICK, i.e. as the blade visually connects. */
+    public static void strikeEntity(ServerPlayer player, Piece piece, int entityId) {
         CHANNEL.send(PacketDistributor.TRACKING_ENTITY_AND_SELF.with(() -> player),
-                new StrikePacket(player.getUUID(), pieceId, -1, pos));
+                new StrikePacket(player.getUUID(), piece.id, entityId, null,
+                        itemIdOf(piece), piece.tag,
+                        StrikePacket.MODE_ATTACK, Core.ATTACK_ANIM_TICKS * 50));
+    }
+
+    /** Mining START (mode 1): the tool flies to the block and keeps
+     *  knocking there for durationMs (= total mining ticks * 50),
+     *  returning over the last 250ms as the block breaks. */
+    public static void strikeMining(ServerPlayer player, int pieceId, BlockPos pos,
+                                    int durationMs, String itemId, String tag) {
+        CHANNEL.send(PacketDistributor.TRACKING_ENTITY_AND_SELF.with(() -> player),
+                new StrikePacket(player.getUUID(), pieceId, -1, pos,
+                        itemId, tag, StrikePacket.MODE_MINING, durationMs));
+    }
+
+    /** Cancel/return (mode 2): mining finished or aborted early; the
+     *  client flies the tool back from its current position (250ms)
+     *  instead of snapping it to the orbit slot. */
+    public static void cancelStrike(ServerPlayer player, int pieceId) {
+        CHANNEL.send(PacketDistributor.TRACKING_ENTITY_AND_SELF.with(() -> player),
+                new StrikePacket(player.getUUID(), pieceId, -1, null,
+                        "", "", StrikePacket.MODE_CANCEL, 250));
+    }
+
+    /** Legacy short block knock; mining now uses strikeMining +
+     *  cancelStrike so the tool stays at the block for the whole dig. */
+    public static void strikeBlock(ServerPlayer player, int pieceId, BlockPos pos) {
+        strikeMining(player, pieceId, pos, 500, "", "");
     }
 
     public static void sendAction(ActionPacket packet) {

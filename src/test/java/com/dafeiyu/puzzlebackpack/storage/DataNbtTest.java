@@ -374,4 +374,58 @@ class DataNbtTest {
         assertEquals("", d.buildingItemId, "over-long item id is corrupt");
         assertEquals(0, d.buildingCount);
     }
+
+    // --- 0.9.0: puzzle shapes ---
+    @Test void puzzleShapeRoundTripsThroughSaveAndSync() {
+        BackpackData d = BackpackData.createStarter(7);
+        for (PuzzleShape shape : PuzzleShape.values()) {
+            Piece p = new Piece(d.allocPieceId(), PieceKind.PUZZLE);
+            p.setPuzzleShape(shape);
+            p.itemId = "puzzlebackpack:puzzle_piece";
+            d.pieces.add(p);
+        }
+        // persisted save and client sync share the same serialization
+        for (CompoundTag tag : new CompoundTag[]{DataNbt.write(d), DataNbt.writeForSync(d)}) {
+            BackpackData e = DataNbt.read(tag);
+            java.util.List<PuzzleShape> shapes = e.trayPuzzlePieces().stream()
+                    .map(p -> p.puzzleShape).toList();
+            assertEquals(java.util.List.of(PuzzleShape.values()), shapes);
+            for (Piece p : e.trayPuzzlePieces())
+                assertEquals(p.puzzleShape.cellCount, p.puzzleSize,
+                        "size follows shape, not clamped to 2");
+        }
+    }
+
+    @Test void oldSavePuzzleShapeDerivedFromSize() {
+        CompoundTag t = new CompoundTag();
+        t.putInt("Version", 3);
+        t.putBoolean("Initialized", true);
+        ListTag pieces = new ListTag();
+        // {PuzzleSize, PuzzleShape or null} -> expected shape
+        Object[][] cases = {
+                {2, null, PuzzleShape.DOMINO},   // old 2-cell piece
+                {1, null, PuzzleShape.SINGLE},   // old split half
+                {4, null, PuzzleShape.DOMINO},   // no shape field: size >= 2 is DOMINO
+                {2, "NOPE", PuzzleShape.DOMINO}, // corrupt shape name falls back
+                {1, "T4", PuzzleShape.T4},       // stored shape wins over stale size
+                {2, "L3", PuzzleShape.L3},
+        };
+        int id = 1;
+        for (Object[] c : cases) {
+            CompoundTag pt = new CompoundTag();
+            pt.putInt("Id", id++);
+            pt.putString("Kind", "PUZZLE");
+            pt.putInt("PuzzleSize", (Integer) c[0]);
+            if (c[1] != null) pt.putString("PuzzleShape", (String) c[1]);
+            pieces.add(pt);
+        }
+        t.put("Pieces", pieces);
+        BackpackData d = DataNbt.read(t);
+        assertEquals(cases.length, d.pieces.size());
+        for (int i = 0; i < cases.length; i++) {
+            PuzzleShape want = (PuzzleShape) cases[i][2];
+            assertEquals(want, d.pieces.get(i).puzzleShape, "case " + i);
+            assertEquals(want.cellCount, d.pieces.get(i).puzzleSize, "case " + i);
+        }
+    }
 }

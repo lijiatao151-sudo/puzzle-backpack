@@ -35,6 +35,7 @@ import net.minecraft.world.item.context.UseOnContext;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.Vec3;
 import net.minecraftforge.event.TickEvent;
 import net.minecraftforge.event.entity.EntityJoinLevelEvent;
 import net.minecraftforge.event.entity.living.LivingDropsEvent;
@@ -56,6 +57,18 @@ import java.util.*;
  * grid only (any edible), drops into the pouch, XP-orb levelling,
  * building-slot placement, offhand bucket manual use, death persistence.
  * Auto-attack hits cap the target's invulnerable time at 10 ticks (~0.5s).
+ *
+ * Attack/mining timing (0.9.0): nothing settles instantly any more.
+ * A sword swing STARTS with the strike packet + tool cooldown and
+ * registers a pending hit; damage/durability/kill rewards settle
+ * Core.ATTACK_HIT_TICK ticks later, when the client animation's
+ * blade reaches the target (full swing Core.ATTACK_ANIM_TICKS).
+ * Mining likewise runs for Core.miningTotalTicks ticks (floored, so
+ * even soft blocks show a dig) with the tool knocking at the block
+ * for the whole duration. The server stays authoritative: pending
+ * hits and mining re-validate tool/mode/target/distance at settle
+ * time, and a target that died or ran off mid-swing is a clean whiff
+ * (cooldown spent, no durability).
  */
 public class RuntimeEvents {
     private final Random rng = new Random();
@@ -81,6 +94,16 @@ public class RuntimeEvents {
      *  and one player's entries can be dropped on respawn/dimension change. */
     private record SwordKey(UUID attacker, int targetId) {}
     private final Map<SwordKey, Long> nextSwordHitTick = new HashMap<>();
+    /** A sword swing in flight: started (packet sent, cooldown spent)
+     *  at hitTick - Core.ATTACK_HIT_TICK, settles at hitTick in the
+     *  player tick after re-validation. One per sword at a time (the
+     *  cooldown mostly guarantees it; beginStrike also checks), and
+     *  one per player+target so several swords cannot all land on the
+     *  same tick and bypass the 10-tick invulnerable window. Cleared
+     *  on logout / death / clone / dimension change. */
+    private record PendingHit(UUID player, int pieceId, int targetId,
+                              long hitTick, boolean manual) {}
+    private final List<PendingHit> pendingHits = new ArrayList<>();
     /** Manual break: the grid tool temporarily held so vanilla's
      *  hasCorrectToolForDrops / Fortune / Silk Touch / XP-after-break
      *  see it (empty hand = no drops at all from stone/ores). Restored
@@ -221,11 +244,18 @@ public class RuntimeEvents {
     }
 
     /** Drop every per-player transient keyed to the old body/dimension:
-     *  queued mining clicks, recent-break drop routing, sword cooldowns. */
+     *  queued mining clicks, recent-break drop routing, sword
+     *  cooldowns and in-flight pending hits (logout / clone / respawn /
+     *  dimension change all funnel through here). */
     private void clearPlayerTransient(ServerPlayer sp) {
         pendingMine.remove(sp.getUUID());
         lastBreak.removeIf(lb -> lb.player.equals(sp.getUUID()));
         nextSwordHitTick.keySet().removeIf(k -> k.attacker().equals(sp.getUUID()));
+        clearPendingHits(sp);
+    }
+
+    private void clearPendingHits(ServerPlayer sp) {
+        pendingHits.removeIf(h -> h.player().equals(sp.getUUID()));
     }
 
     // ---------- XP orbs only ----------
@@ -266,6 +296,7 @@ public class RuntimeEvents {
             entity.setPickUpDelay(20);
         }
         if (remainder < before) ServerActions.syncAndSave(sp); // pouch full: no churn
+        else if (remainder > 0) pouchFullNotice(sp);
     }
 
     @SubscribeEvent(priority = EventPriority.LOWEST)
@@ -291,15 +322,21 @@ public class RuntimeEvents {
 
     // Forge 1.20.1 has no BlockDropsEvent: route block drops to the pouch
     // when the drop entity spawns near a just-broken block (see onJoin).
-    private void routeBlockDrop(ServerPlayer sp, LastBreak lb, ItemEntity drop) {
+    /** @return true when the whole drop entered the pouch: the caller
+     *  must cancel EntityJoinLevelEvent so the entity never joins.
+     *  discard() here left a ghost: the join event fires before the
+     *  entity is added, discard only set the removal flag with a null
+     *  level callback, then the entity joined anyway, synced to
+     *  clients, but pickup scans skip removed entities -- visible
+     *  for minutes, never pickable (user-reported ghost drop). */
+    private boolean routeBlockDrop(ServerPlayer sp, LastBreak lb, ItemEntity drop) {
         BackpackData d = PlayerData.get(sp);
         ItemStack mainDrop = drop.getItem().copy();
         int beforeCount = drop.getItem().getCount();
         int remainder = ServerActions.routeStackNoDrop(sp, drop.getItem());
         boolean routed = remainder < beforeCount;
         boolean bonusPaid = false;
-        if (remainder <= 0) drop.discard();
-        else drop.getItem().setCount(remainder);
+        if (remainder > 0) drop.getItem().setCount(remainder);
         // New cards: MINER +1 ore drop, HARVEST +1 log drop (supplement).
         // The bonus is bound to this player's own break: same dimension,
         // the drop spawned inside the exact broken block, and the tool
@@ -331,6 +368,19 @@ public class RuntimeEvents {
             pendingSync.add(sp.getUUID());
             pendingSave.add(sp.getUUID());
         }
+        if (remainder > 0 && !routed) pouchFullNotice(sp);
+        return remainder <= 0;
+    }
+
+    private final Map<UUID, Long> lastPouchFullNotice = new HashMap<>();
+    /** Action-bar hint when a drop cannot enter a full pouch, so a
+     *  real ground drop is not mistaken for a ghost (throttled 2s). */
+    private void pouchFullNotice(ServerPlayer sp) {
+        long now = sp.level().getGameTime();
+        if (now - lastPouchFullNotice.getOrDefault(sp.getUUID(), -100L) < 40) return;
+        lastPouchFullNotice.put(sp.getUUID(), now);
+        sp.displayClientMessage(net.minecraft.network.chat.Component
+                .translatable("message.puzzlebackpack.pouch_full"), true);
     }
 
     private boolean isOre(BlockState state) {
@@ -433,6 +483,9 @@ public class RuntimeEvents {
             Piece flying = d.byId(mining.pieceId);
             if (flying != null && flying.kind == kind && !flying.broken()) tool = flying;
             activeMining.remove(sp.getUUID());
+            // Hand-broke the block the tool was digging: send it home.
+            // (finishMining already sent the cancel on the auto path.)
+            if (!autoBreakInProgress) ModNetwork.cancelStrike(sp, mining.pieceId);
         }
         // Even on cooldown the tool is consumed/triggered, otherwise slow
         // hand-mining would bypass cooldown and durability entirely.
@@ -479,20 +532,34 @@ public class RuntimeEvents {
     /**
      * Video: chopping/mining needs a left click, then the tool does it.
      * Left-clicking a block whose strict-division tool is AUTO and ready
-     * sends that tool flying at the block; the server simulates vanilla
-     * break progress (tool speed / hardness), shows crack stages and
-     * repeated strike lunges, and destroys the block through the normal
-     * path (BreakEvent -> cooldown/durability/drops into pouch).
+     * sends that tool flying at the block; the server runs the dig for
+     * Core.miningTotalTicks ticks (vanilla speed/hardness math with a
+     * floor, so soft blocks no longer pop in a couple of ticks), shows
+     * crack stages while the tool knocks at the block for the whole
+     * duration (one sustained strike packet, not repeated lunges), and
+     * destroys the block through the normal path (BreakEvent ->
+     * cooldown/durability/drops into pouch). Cooldown/durability are
+     * only spent by that BreakEvent at completion, never up front.
      * MANUAL tools never fly: the player mines by hand as before.
      * Wrong type / unbreakable / tier too low: no trigger at all.
      */
     private static final class Mining {
         final BlockPos pos; final PieceKind kind; final int pieceId;
         final BlockState state;
-        float progress = 0.0f;
-        long lastStrikeTick = -100;
-        Mining(BlockPos pos, PieceKind kind, int pieceId, BlockState state) {
+        /** Total dig length fixed at start (haste/fatigue changes
+         *  mid-dig do not retime it; the client knock animation was
+         *  already told this duration). elapsed counts up to it and
+         *  progress = Core.miningProgress(elapsed, totalTicks). */
+        final int totalTicks;
+        int elapsed = 0;
+        long lastKnockTick;
+        Mining(BlockPos pos, PieceKind kind, int pieceId, BlockState state,
+               int totalTicks, long startTick) {
             this.pos = pos; this.kind = kind; this.pieceId = pieceId; this.state = state;
+            this.totalTicks = totalTicks;
+            // First knock sound/particles once the tool has flown over
+            // (~250ms), then every 6 ticks while it knocks.
+            this.lastKnockTick = startTick;
         }
     }
     private final Map<UUID, Mining> activeMining = new HashMap<>();
@@ -515,6 +582,10 @@ public class RuntimeEvents {
         // speed where it can harvest; see Core.bestTools).
         java.util.List<Piece> ready = d.bestTools(kind, neededTier, true, true,
                 RuntimeEvents::miningScore);
+        // bestTools falls back to the highest-harvest group when none
+        // can harvest; a too-weak AUTO tool must not block queueing a
+        // cooling-down capable tool or hand-mining with a manual one.
+        ready.removeIf(p -> p.tier.harvestLevel() < neededTier);
         if (ready.isEmpty()) return null;
         String key = sp.getUUID() + ":" + kind;
         int last = miningCursor.getOrDefault(key, -1);
@@ -536,7 +607,7 @@ public class RuntimeEvents {
         PieceKind kind = requiredKind(state, PlayerData.get(sp));
         if (kind == null) return;                    // wrong type: no trigger
         if (state.getDestroySpeed(sp.level(), pos) < 0) return; // unbreakable
-        if (sp.distanceToSqr(pos.getX() + 0.5, pos.getY() + 0.5, pos.getZ() + 0.5) > 36.0)
+        if (!withinDigReach(sp, pos, 5.5))
             return;                                   // out of reach
         // One server-side line-of-sight check at click time: the client
         // cannot queue/send a tool at a block it is not actually looking
@@ -567,9 +638,22 @@ public class RuntimeEvents {
             if (hasAuto) {
                 pendingMine.put(sp.getUUID(), new PendingMine(pos, kind,
                         sp.level().getGameTime() + 100));
+                digNotice(sp, "message.puzzlebackpack.tool_cooling");
                 e.setCanceled(true);
             } else {
                 pendingMine.remove(sp.getUUID());
+                // No usable AUTO tool (manual/disabled/broken/absent):
+                // say so instead of silently falling back to hand mining.
+                boolean anyOfKind = false, brokenOfKind = false;
+                for (Piece p : d.pieces)
+                    if (p.inGrid && p.kind == kind) {
+                        anyOfKind = true;
+                        if (p.broken()) brokenOfKind = true;
+                    }
+                if (brokenOfKind)
+                    digNotice(sp, "message.puzzlebackpack.tool_broken");
+                else if (!anyOfKind)
+                    digNotice(sp, "message.puzzlebackpack.tool_missing");
             }
             return; // MANUAL/DISABLED only: player hand-mines
         }
@@ -579,14 +663,46 @@ public class RuntimeEvents {
         }
         pendingMine.remove(sp.getUUID()); // new target replaces any queued dig
         cancelMining(sp); // clear any previous target's crack stage
-        activeMining.put(sp.getUUID(), new Mining(pos, kind, tool.id, state));
+        startMining(sp, pos, kind, tool, state);
         e.setCanceled(true); // the flying tool digs, not the hand
+    }
+
+    /** Begin a dig (fresh click or queued click turning real): fix the
+     *  total length from hardness / effective speed (incl. Efficiency)
+     *  / vanilla modifiers, and send ONE sustained mining strike for
+     *  the whole duration -- the tool flies over, knocks at the block,
+     *  and returns over the last 250ms. Instant-break blocks
+     *  (hardness <= 0) still finish on the next tick as before, but
+     *  get one short strike so the tool visibly darts over and back
+     *  (finishMining's cancel brings it home). */
+    private Mining startMining(ServerPlayer sp, BlockPos pos, PieceKind kind,
+                               Piece tool, BlockState state) {
+        float hardness = state.getDestroySpeed(sp.level(), pos);
+        int eff = PieceItems.enchantLevel(tool, Enchantments.BLOCK_EFFICIENCY);
+        float speed = tool.tier.mineSpeed + (eff > 0 ? eff * eff + 1 : 0);
+        int totalTicks = hardness <= 0 ? 1
+                : Core.miningTotalTicks(hardness, speed, miningMultiplier(sp));
+        Mining m = new Mining(pos, kind, tool.id, state, totalTicks,
+                sp.level().getGameTime());
+        activeMining.put(sp.getUUID(), m);
+        String itemId = tool.itemId;
+        if (itemId == null || itemId.isEmpty())
+            itemId = PieceItems.idOf(PieceItems.iconStack(tool));
+        ModNetwork.strikeMining(sp, tool.id, pos,
+                hardness <= 0 ? 300 : totalTicks * 50, itemId, tool.tag);
+        return m;
     }
 
     private void cancelMining(ServerPlayer sp) {
         Mining m = activeMining.remove(sp.getUUID());
         pendingMine.remove(sp.getUUID());
-        if (m != null) sp.level().destroyBlockProgress(sp.getId(), m.pos, -1);
+        if (m != null) {
+            sp.level().destroyBlockProgress(sp.getId(), m.pos, -1);
+            // Fly home from the block instead of snapping back. Guard
+            // the removed-body cases (clone original / logging out):
+            // there is no tracking set left to animate for.
+            if (!sp.isRemoved()) ModNetwork.cancelStrike(sp, m.pieceId);
+        }
     }
 
     /** Advance AUTO mining one tick; called from the player tick. */
@@ -599,8 +715,7 @@ public class RuntimeEvents {
             Piece tool = time <= pending.expireTick()
                     && requiredKind(state, d) == pending.kind()
                     && state.getDestroySpeed(sp.level(), pending.pos()) >= 0
-                    && sp.distanceToSqr(pending.pos().getX() + 0.5,
-                            pending.pos().getY() + 0.5, pending.pos().getZ() + 0.5) <= 36.0
+                    && withinDigReach(sp, pending.pos(), 6.5)
                     ? readyAutoTool(sp, d, pending.kind(), neededTier(state)) : null;
             // The queued tool may have been swapped for a lower tier
             // while waiting: never dig what it cannot harvest.
@@ -610,8 +725,7 @@ public class RuntimeEvents {
                 return;
             }
             pendingMine.remove(sp.getUUID());
-            m = new Mining(pending.pos(), pending.kind(), tool.id, state);
-            activeMining.put(sp.getUUID(), m);
+            m = startMining(sp, pending.pos(), pending.kind(), tool, state);
         }
         Piece tool = d.byId(m.pieceId);
         BlockState state = sp.level().getBlockState(m.pos);
@@ -621,13 +735,22 @@ public class RuntimeEvents {
         boolean valid = tool != null && tool.inGrid && tool.kind == m.kind
                 && tool.mode == ToolMode.AUTO && !tool.broken()
                 && state.is(m.state.getBlock())
-                && sp.distanceToSqr(m.pos.getX() + 0.5, m.pos.getY() + 0.5,
-                        m.pos.getZ() + 0.5) <= 36.0;
+                && withinDigReach(sp, m.pos, 7.0);
         if (!valid) { cancelMining(sp); return; }
 
-        if (time - m.lastStrikeTick >= 8) {
-            m.lastStrikeTick = time;
-            ModNetwork.strikeBlock(sp, tool.id, m.pos);
+        float hardness = state.getDestroySpeed(sp.level(), m.pos);
+        if (hardness <= 0) { finishMining(sp, m); return; }
+        // Advance the fixed-length dig; crack stage follows progress.
+        // The tool itself is already knocking at the block under the
+        // sustained strike packet -- no per-knock packet any more,
+        // just the sound/particles/swing every 6 ticks.
+        m.elapsed++;
+        if (m.elapsed >= m.totalTicks) { finishMining(sp, m); return; }
+        float progress = Core.miningProgress(m.elapsed, m.totalTicks);
+        int stage = Math.min(9, (int) (progress * 10));
+        sp.level().destroyBlockProgress(sp.getId(), m.pos, stage);
+        if (time - m.lastKnockTick >= 6) {
+            m.lastKnockTick = time;
             sp.swing(InteractionHand.MAIN_HAND, true);
             sp.level().playSound(null, m.pos, state.getSoundType().getHitSound(),
                     SoundSource.BLOCKS, 0.6f, 1.0f);
@@ -636,24 +759,46 @@ public class RuntimeEvents {
                         m.pos.getX() + 0.5, m.pos.getY() + 0.5, m.pos.getZ() + 0.5,
                         6, 0.3, 0.3, 0.3, 0.05);
         }
-        float hardness = state.getDestroySpeed(sp.level(), m.pos);
-        if (hardness <= 0) { finishMining(sp, m); return; }
-        // Vanilla break progress per tick for a correct tool (+Efficiency).
-        int eff = PieceItems.enchantLevel(tool, Enchantments.BLOCK_EFFICIENCY);
-        float speed = tool.tier.mineSpeed + (eff > 0 ? eff * eff + 1 : 0);
-        m.progress += speed * miningMultiplier(sp) / hardness / 30.0f;
-        if (m.progress >= 1.0f) { finishMining(sp, m); return; }
-        int stage = Math.min(9, (int) (m.progress * 10));
-        sp.level().destroyBlockProgress(sp.getId(), m.pos, stage);
+    }
+
+    /** Eye to nearest point of the block box. Feet-to-centre rejected
+     *  ceiling stone whose face is in vanilla reach (centre ~6.5 from
+     *  feet when the face is 4.4 from the eyes) -- "stone will not
+     *  auto-mine" in caves. */
+    private boolean withinDigReach(ServerPlayer sp, BlockPos pos, double maxDist) {
+        Vec3 eye = sp.getEyePosition();
+        return Core.blockReachOk(eye.x, eye.y, eye.z,
+                pos.getX(), pos.getY(), pos.getZ(), maxDist);
     }
 
     private boolean lookingAt(ServerPlayer sp, BlockPos pos) {
-        var hit = sp.pick(6.0, 0.0f, false);
-        return hit instanceof BlockHitResult bhr && bhr.getBlockPos().equals(pos);
+        var hit = sp.pick(6.5, 0.0f, false);
+        if (hit instanceof BlockHitResult bhr && bhr.getBlockPos().equals(pos))
+            return true;
+        // Edge clicks / one-tick look lag: accept when the look ray
+        // still passes through the (slightly inflated) target box.
+        Vec3 eye = sp.getEyePosition();
+        Vec3 end = eye.add(sp.getLookAngle().scale(6.5));
+        return new AABB(pos).inflate(0.3).clip(eye, end).isPresent();
+    }
+
+    private final Map<UUID, Long> lastDigNotice = new HashMap<>();
+    /** Why the tool did not fly, instead of silent failure (throttled). */
+    private void digNotice(ServerPlayer sp, String key) {
+        long now = sp.level().getGameTime();
+        if (now - lastDigNotice.getOrDefault(sp.getUUID(), -100L) < 40) return;
+        lastDigNotice.put(sp.getUUID(), now);
+        sp.displayClientMessage(net.minecraft.network.chat.Component
+                .translatable(key), true);
     }
 
     private void finishMining(ServerPlayer sp, Mining m) {
         sp.level().destroyBlockProgress(sp.getId(), m.pos, -1);
+        // Dig done (or the break is about to be refused): the tool
+        // flies home from the block. Sent before destroyBlock so the
+        // return starts as the block pops; onBlockBreak's own cancel
+        // is suppressed on this path via autoBreakInProgress.
+        if (!sp.isRemoved()) ModNetwork.cancelStrike(sp, m.pieceId);
         // Normal destroy path: BreakEvent consumes the flying tool
         // (cooldown/durability) and routes drops into the pouch.
         // activeMining entry is cleared by onBlockBreak on success;
@@ -753,6 +898,7 @@ public class RuntimeEvents {
 
     /** Route every vanilla-inventory stack into the pouch. @return changed */
     private boolean sweepVanillaInventory(ServerPlayer sp) {
+        restoreHeld(sp); // never sweep the temporary held tool into the pouch
         boolean changed = false;
         for (int i = 0; i < 36; i++) {
             ItemStack stack = sp.getInventory().getItem(i);
@@ -790,10 +936,15 @@ public class RuntimeEvents {
         if (sp.isCreative() || sp.isSpectator() || !sp.isAlive()) {
             cancelMining(sp);
             pendingMine.remove(sp.getUUID());
+            clearPendingHits(sp); // death/gamemode: swings in flight die too
             return;
         }
         long time = sp.level().getGameTime();
         boolean dirty = false;
+        // Settle swings whose blade connects this tick, before looking
+        // for new targets: a kill/whiff here frees the invulnerable
+        // window logic for a fresh swing in the same tick.
+        dirty |= tickPendingHits(sp, d, time);
         // Sleeping pauses digging and eating too, not just the sword.
         if (sp.isSleeping()) cancelMining(sp);
         else tickMining(sp, d, time); // AUTO tool digging (left-click)
@@ -810,7 +961,9 @@ public class RuntimeEvents {
                 if (!searched) { target = findTarget(sp, d); searched = true; }
                 if (target == null) break;
                 if (!target.isAlive()) { target = findTarget(sp, d); if (target == null) break; }
-                dirty |= swordHit(sp, d, sword, target, false);
+                // Starts the swing only; damage settles ATTACK_HIT_TICK
+                // ticks later in tickPendingHits.
+                dirty |= beginStrike(sp, d, sword, target, false);
             }
         }
 
@@ -876,13 +1029,79 @@ public class RuntimeEvents {
         d.useDurability(tool, rng.nextInt(100));
     }
 
-    /** One sword hit: damage, ~0.5s invulnerable cap, durability, cooldown, kill rewards. */
-    /** @return true when a hit actually landed (state changed) */
-    private boolean swordHit(ServerPlayer sp, BackpackData d, Piece sword,
+    /**
+     * Start a sword swing (auto or manual): send the strike packet so
+     * the client animation begins, spend the tool cooldown now (DPS
+     * cadence unchanged), and register the pending hit that settles
+     * Core.ATTACK_HIT_TICK ticks later -- the moment the animated
+     * blade reaches the target. No damage/durability yet: if the
+     * target dies or runs off mid-swing the hit whiffs cleanly.
+     *
+     * Invulnerable window: a swing whose hit would land inside the
+     * target's 10-tick window does not start this tick at all (the
+     * auto loop retries every 2 ticks, so the next swing begins as
+     * soon as its hit tick clears the window). A pending hit already
+     * in flight on the same target also blocks starting, since its
+     * landing opens a fresh window -- several swords therefore still
+     * cannot stack hits on one target faster than every 10 ticks.
+     *
+     * @return true when the swing started (cooldown state changed)
+     */
+    private boolean beginStrike(ServerPlayer sp, BackpackData d, Piece sword,
+            LivingEntity target, boolean manual) {
+        long now = sp.level().getGameTime();
+        long hitTick = now + Core.ATTACK_HIT_TICK;
+        SwordKey swordKey = new SwordKey(sp.getUUID(), target.getId());
+        if (hitTick < nextSwordHitTick.getOrDefault(swordKey, 0L)) return false;
+        for (PendingHit h : pendingHits) {
+            if (!h.player().equals(sp.getUUID())) continue;
+            if (h.pieceId() == sword.id) return false; // one swing per sword
+            if (h.targetId() == target.getId()) return false; // window, see above
+        }
+        ModNetwork.strikeEntity(sp, sword, target.getId()); // animation starts
+        d.onToolTriggered(sword); // cooldown from swing start, as before
+        pendingHits.add(new PendingHit(sp.getUUID(), sword.id, target.getId(),
+                hitTick, manual));
+        return true;
+    }
+
+    /** Settle every pending hit of this player whose hit tick arrived.
+     *  Re-validates at settle time (server authoritative): sword still
+     *  in the grid, still the mode that swung (auto/manual), unbroken;
+     *  target alive and within 7 blocks; auto targets still in an
+     *  allowed category. Any failure is a whiff: no durability spent
+     *  (the cooldown was already spent at swing start).
+     *  @return true when a hit actually landed (state changed) */
+    private boolean tickPendingHits(ServerPlayer sp, BackpackData d, long time) {
+        boolean dirty = false;
+        Iterator<PendingHit> it = pendingHits.iterator();
+        while (it.hasNext()) {
+            PendingHit h = it.next();
+            if (!h.player().equals(sp.getUUID()) || h.hitTick() > time) continue;
+            it.remove();
+            Piece sword = d.byId(h.pieceId());
+            if (sword == null || !sword.inGrid || sword.kind != PieceKind.SWORD
+                    || sword.broken()
+                    || sword.mode != (h.manual() ? ToolMode.MANUAL : ToolMode.AUTO))
+                continue;
+            Entity entity = sp.level().getEntity(h.targetId());
+            if (!(entity instanceof LivingEntity target) || target == sp
+                    || !target.isAlive() || sp.distanceToSqr(target) > 49.0)
+                continue; // died / despawned / ran beyond 7 blocks: whiff
+            if (!h.manual() && !autoTargetAllowed(sp, d, target)) continue;
+            dirty |= landSwordHit(sp, d, sword, target, h.manual());
+        }
+        return dirty;
+    }
+
+    /** Settle one sword hit at its hit tick: damage, ~0.5s invulnerable
+     *  cap, durability, kill rewards. Cooldown and the strike packet
+     *  were already handled by beginStrike and are NOT repeated here.
+     *  @return true when the hit actually landed (state changed) */
+    private boolean landSwordHit(ServerPlayer sp, BackpackData d, Piece sword,
             LivingEntity target, boolean manual) {
         long now = sp.level().getGameTime();
         SwordKey swordKey = new SwordKey(sp.getUUID(), target.getId());
-        if (now < nextSwordHitTick.getOrDefault(swordKey, 0L)) return false;
         boolean wasAlive = target.isAlive();
         // Vanilla enchantment/effect math: Sharpness, Smite/Bane vs mob
         // type, Strength/Weakness, falling critical on manual swings
@@ -911,8 +1130,9 @@ public class RuntimeEvents {
             sp.setItemInHand(InteractionHand.MAIN_HAND, heldBefore);
         }
         if (!hurt)
-            return false; // invulnerable/blocked: no durability or cooldown spent
-        ModNetwork.strikeEntity(sp, sword, target.getId()); // auto + manual lunge
+            return false; // invulnerable/blocked: no durability spent
+        // No strike packet / cooldown here: both happened at swing
+        // start in beginStrike; this is the blade connecting.
         sp.level().playSound(null, target.getX(), target.getY(), target.getZ(),
                 SoundEvents.PLAYER_ATTACK_SWEEP, SoundSource.PLAYERS, 0.8f, 1.0f);
         if (sp.level() instanceof ServerLevel sl)
@@ -936,7 +1156,6 @@ public class RuntimeEvents {
             nextSwordHitTick.values().removeIf(t -> t <= now);
         if (target.invulnerableTime > 10) target.invulnerableTime = 10;
         spendDurability(d, sword);
-        d.onToolTriggered(sword);
         if (wasAlive && !target.isAlive()) {
             d.totalKills++;
             float heal = d.killHealAmount();   // killing card (supplement)
@@ -970,9 +1189,13 @@ public class RuntimeEvents {
             }
         }
         if (best != null) {
-            swordHit(sp, d, best, target, true);
+            // Same delayed settle as auto: the swing starts now (the
+            // tool lunges from in front of the player), damage lands
+            // ATTACK_HIT_TICK ticks later if the target is still in
+            // reach. The vanilla fist hit is cancelled either way.
+            boolean started = beginStrike(sp, d, best, target, true);
             e.setCanceled(true);   // no extra vanilla fist damage
-            ServerActions.syncAndSave(sp);
+            if (started) ServerActions.syncAndSave(sp);
             return;
         }
         // Strict division: with a sword in the grid, bare-fist clicks do
@@ -980,26 +1203,39 @@ public class RuntimeEvents {
         if (hasSword) e.setCanceled(true);
     }
 
+    /** May the auto sword hit this entity at all (category toggle +
+     *  hard exclusions)? Shared by target search and by the pending-hit
+     *  settle re-check, so a target tamed/leashed/mounted or toggled
+     *  off mid-swing is not hit when the blade arrives. Distance and
+     *  line-of-sight are the callers' concern (search: 6 blocks + LOS;
+     *  settle: 7 blocks, no LOS re-check). */
+    private boolean autoTargetAllowed(ServerPlayer sp, BackpackData d, LivingEntity e) {
+        if (e == sp || !e.isAlive() || e.isSpectator()) return false;
+        if (e instanceof net.minecraft.world.entity.decoration.ArmorStand) return false;
+        if (e instanceof Player other
+                && (!sp.canHarmPlayer(other) || other.getAbilities().invulnerable))
+            return false;
+        // Never attack the mount under you or an animal you leashed.
+        if (e == sp.getVehicle()) return false;
+        if (e instanceof net.minecraft.world.entity.Mob mob
+                && mob.getLeashHolder() == sp) return false;
+        // Your own tamed horse is a pet, never a target.
+        if (e instanceof net.minecraft.world.entity.animal.horse.AbstractHorse horse
+                && horse.isTamed() && sp.getUUID().equals(horse.getOwnerUUID()))
+            return false;
+        // The pet toggle is about other pets; never attack your own.
+        if (e instanceof TamableAnimal t && sp.getUUID().equals(t.getOwnerUUID()))
+            return false;
+        int cat = category(e, sp);
+        return cat != 0 && (d.autoTargetMask & cat) != 0;
+    }
+
     private LivingEntity findTarget(ServerPlayer sp, BackpackData d) {
         AABB box = sp.getBoundingBox().inflate(6.0, 6.0, 6.0);
         List<LivingEntity> candidates = new ArrayList<>();
         for (LivingEntity e : sp.level().getEntitiesOfClass(LivingEntity.class, box)) {
-            if (e == sp || !e.isAlive() || e.isSpectator()) continue;
-            if (e instanceof net.minecraft.world.entity.decoration.ArmorStand) continue;
             if (sp.distanceToSqr(e) > 36.0) continue; // 6-block reach cap
-            if (e instanceof Player other
-                    && (!sp.canHarmPlayer(other) || other.getAbilities().invulnerable)) continue;
-            // Never attack the mount under you or an animal you leashed.
-            if (e == sp.getVehicle()) continue;
-            if (e instanceof net.minecraft.world.entity.Mob mob
-                    && mob.getLeashHolder() == sp) continue;
-            // Your own tamed horse is a pet, never a target.
-            if (e instanceof net.minecraft.world.entity.animal.horse.AbstractHorse horse
-                    && horse.isTamed() && sp.getUUID().equals(horse.getOwnerUUID())) continue;
-            // The pet toggle is about other pets; never attack your own.
-            if (e instanceof TamableAnimal t && sp.getUUID().equals(t.getOwnerUUID())) continue;
-            int cat = category(e, sp);
-            if (cat == 0 || (d.autoTargetMask & cat) == 0) continue;
+            if (!autoTargetAllowed(sp, d, e)) continue;
             candidates.add(e);
         }
         // Nearest first; line-of-sight (the expensive check) only until
@@ -1037,8 +1273,9 @@ public class RuntimeEvents {
         return Core.TARGET_NEUTRAL;
     }
 
-    @SubscribeEvent
+    @SubscribeEvent(priority = EventPriority.LOWEST)
     public void onJoin(EntityJoinLevelEvent e) {
+        if (e.isCanceled()) return; // another mod vetoed the join: no routing
         if (e.getLevel().isClientSide()) return;
         if (!(e.getEntity() instanceof ItemEntity drop)) return;
         if (!(e.getLevel() instanceof net.minecraft.server.level.ServerLevel sl)) return;
@@ -1071,8 +1308,10 @@ public class RuntimeEvents {
         }
         if (best != null
                 && sl.getPlayerByUUID(best.player) instanceof ServerPlayer sp
-                && !fake(sp) && !sp.isCreative() && !sp.isSpectator()) {
-            routeBlockDrop(sp, best, drop);
+                && !fake(sp) && !sp.isCreative() && !sp.isSpectator() && sp.isAlive()) {
+            // Fully pouched: cancel the join itself. discard() at this
+            // point leaves a client-visible ghost (see routeBlockDrop).
+            if (Core.cancelDropJoin(routeBlockDrop(sp, best, drop) ? 0 : 1)) e.setCanceled(true);
         }
     }
 }

@@ -228,7 +228,7 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
      * bottom, small green marker top-left. No cooldown shown in the grid.
      */
     private void drawPiece(GuiGraphics g, int gx, int gy, Piece p, int px, int py, int rot) {
-        List<int[]> cells = Core.rotatedCells(p.kind, p.puzzleSize, rot);
+        List<int[]> cells = p.cellsAt(rot); // PUZZLE: real shape, not just size
         int color = UiLayout.pieceColor(p.kind);
         int minX = Integer.MAX_VALUE, minY = Integer.MAX_VALUE, maxX = 0, maxY = 0;
         for (int[] c : cells) {
@@ -337,11 +337,14 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
             Piece p = tray.get(idx);
             if (p.id == heldPieceId) continue;
             // Cyan puzzle shape centred on the dark base, no item rows:
-            // tools/materials never enter the tray any more.
-            List<int[]> cells = Core.rotatedCells(p.kind, p.puzzleSize, p.rotation);
+            // tools/materials never enter the tray any more. Drawn from
+            // the piece's real shape (T4/O4/L4/L3/I3/...), shrunk to
+            // fit the entry when the shape is 3 cells tall.
+            List<int[]> cells = p.cellsAt(p.rotation);
             int maxCx = 0, maxCy = 0;
             for (int[] c : cells) { maxCx = Math.max(maxCx, c[0]); maxCy = Math.max(maxCy, c[1]); }
-            int cellW = 11, cellH = 9;
+            int cellW = Math.min(11, (UiLayout.TRAY_ENTRY_W - 4) / (maxCx + 1));
+            int cellH = Math.min(9, (UiLayout.TRAY_ENTRY_H - 2) / (maxCy + 1));
             int ox = ex + (UiLayout.TRAY_ENTRY_W - (maxCx + 1) * cellW) / 2;
             int oy = ey + (UiLayout.TRAY_ENTRY_H - (maxCy + 1) * cellH) / 2;
             for (int[] c : cells)
@@ -413,7 +416,7 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
                             : data().canPlace(p, cell[0], cell[1], heldRotation)
                                     || materialMergeAt(p, cell[0], cell[1]);
                     int gx0 = leftPos + UiLayout.GRID_X, gy0 = topPos + UiLayout.GRID_Y;
-                    for (int[] c : Core.rotatedCells(p.kind, p.puzzleSize, heldRotation)) {
+                    for (int[] c : p.cellsAt(heldRotation)) {
                         int gc = cell[0] + c[0], gr = cell[1] + c[1];
                         if (gc < 0 || gr < 0 || gc >= UiLayout.GRID_COLS || gr >= UiLayout.GRID_ROWS)
                             continue; // preview never paints outside the grid

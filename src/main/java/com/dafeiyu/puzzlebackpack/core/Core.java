@@ -8,10 +8,12 @@ import java.util.*;
  *
  * Evidence tiers (kept separate on purpose):
  *  - Video frame-by-frame correction (BV1V4UEz7ELS): board is always 9x6,
- *    expansion gives a 2-cell puzzle piece into the tray and only unlocks
- *    cells when dragged onto locked cells, loop speed is +5% (plus a rarer
- *    +8% card), max-health card caps at three rows of hearts (60), gear is
- *    a puzzle piece that makes neighbouring tools cut each other's
+ *    expansion pieces only unlock cells when dragged onto locked cells
+ *    (0.9.0 user feedback: expansion grants several varied puzzle
+ *    shapes totalling 4-6 cells instead of one 2-cell piece), loop
+ *    speed is +5% (plus a rarer +8% card), max-health card caps at
+ *    three rows of hearts (60), gear is a puzzle piece that makes
+ *    neighbouring tools cut each other's
  *    cooldown, epic hourglass refreshes neighbouring tools every 10s,
  *    mirror copies the material gain on its other side, auto-attack
  *    defaults are hostile/neutral/animal/pet on and player off, shovel is
@@ -34,6 +36,18 @@ public final class Core {
     public enum PieceKind { SWORD, AXE, PICKAXE, SHOVEL, FOOD, GEAR, HOURGLASS, MATERIAL, MIRROR, PUZZLE }
 
     public enum Material { NONE, COAL, REDSTONE, IRON, BONE }
+
+    /**
+     * Puzzle piece shapes (0.9.0, user feedback: expansion must give
+     * different puzzles, not only 2-cell pieces). Cell offsets live in
+     * {@link #shapeCells(PuzzleShape)}; {@code cellCount} always equals
+     * the owning piece's {@code puzzleSize} (kept in sync by Piece).
+     */
+    public enum PuzzleShape {
+        SINGLE(1), DOMINO(2), L3(3), I3(3), T4(4), O4(4), L4(4);
+        public final int cellCount;
+        PuzzleShape(int cellCount) { this.cellCount = cellCount; }
+    }
 
     /** Tool mode, right-click in the grid cycles AUTO -> MANUAL -> DISABLED. */
     public enum ToolMode {
@@ -87,7 +101,7 @@ public final class Core {
      * Weight = relative draw weight (supplement design).
      */
     public enum UpgradeCard {
-        BACKPACK(Rarity.UNCOMMON, 70),      // 背包扩展: 2-cell puzzle piece into tray
+        BACKPACK(Rarity.UNCOMMON, 70),      // 背包扩展: varied puzzle shapes into tray (4-6 cells)
         LOOP_SPEED(Rarity.COMMON, 100),     // 熟能生巧 +5%
         LOOP_SPEED_8(Rarity.RARE, 25),      // 熟能生巧 +8% (rarer)
         VITALITY(Rarity.RARE, 40),          // 血上限 +2, cap 60, chance-based
@@ -115,6 +129,60 @@ public final class Core {
             TARGET_HOSTILE | TARGET_NEUTRAL | TARGET_ANIMAL | TARGET_PLAYER | TARGET_PET;
     /** Strip garbage bits from a persisted / client-supplied target mask. */
     public static int sanitizeTargetMask(int mask) { return mask & ALL_TARGET_BITS; }
+
+    // ---- attack / mining timing (pure, shared by server + client) ----
+    /** Orbit sword swing animation length, in ticks. */
+    public static final int ATTACK_ANIM_TICKS = 16;
+    /** Tick within the swing animation at which the hit lands. */
+    public static final int ATTACK_HIT_TICK = 7;
+
+    /**
+     * Total ticks for one orbit-tool mining cycle. Vanilla break time is
+     * {@code hardness * 30 / speed} ticks for a suitable tool (the 30 is
+     * vanilla's suitable-tool divisor); orbit mining runs 25% slower
+     * than hand mining (supplement design) and never faster than
+     * {@link #ATTACK_ANIM_TICKS} ticks so the swing/crack animation
+     * always reads, capped at 3600 (3 minutes) for extreme hardness.
+     * Instant-break blocks (hardness &lt;= 0) take 1 tick. A non-positive
+     * or NaN speed/multiplier is treated as 1.
+     */
+    public static int miningTotalTicks(float hardness, float speed, float multiplier) {
+        if (!(hardness > 0.0f)) return 1; // <= 0 or NaN: instant break
+        double s = speed > 0.0f ? speed : 1.0;
+        double m = multiplier > 0.0f ? multiplier : 1.0;
+        double vanilla = hardness * 30.0 / (s * m);
+        double ticks = Math.ceil(vanilla * 1.25);
+        if (!(ticks < 3600.0)) return 3600; // cap, incl. infinite hardness
+        return Math.max(ATTACK_ANIM_TICKS, (int) ticks);
+    }
+
+    /** Mining crack progress in [0,1]; a non-positive total is done once started. */
+    /**
+     * Eye-to-block-box reach for fly-digging. Feet-to-centre rejected
+     * ceiling stone in vanilla face reach ("stone will not auto-mine"
+     * in caves); nearest-point distance matches how players judge it.
+     */
+    public static boolean blockReachOk(double eyeX, double eyeY, double eyeZ,
+            int bx, int by, int bz, double maxDist) {
+        double dx = Math.max(0, Math.max(bx - eyeX, eyeX - (bx + 1)));
+        double dy = Math.max(0, Math.max(by - eyeY, eyeY - (by + 1)));
+        double dz = Math.max(0, Math.max(bz - eyeZ, eyeZ - (bz + 1)));
+        return dx * dx + dy * dy + dz * dz <= maxDist * maxDist;
+    }
+
+    /**
+     * Ghost-drop lock: a block drop fully routed into the pouch must
+     * have its EntityJoinLevelEvent cancelled (never join the world).
+     * discard() during the join event left a client-visible,
+     * unpickable ghost. Partial remainder joins with reduced count.
+     */
+    public static boolean cancelDropJoin(int remainder) { return remainder <= 0; }
+
+    public static float miningProgress(int elapsedTicks, int totalTicks) {
+        if (totalTicks <= 0) return elapsedTicks > 0 ? 1.0f : 0.0f;
+        float p = (float) elapsedTicks / (float) totalTicks;
+        return Math.max(0.0f, Math.min(1.0f, p));
+    }
 
     /**
      * Vanilla Player.getDestroySpeed modifiers (1.20.1), as a multiplier on
@@ -199,7 +267,41 @@ public final class Core {
         return stage;
     }
 
-    /** Base (rotation 0) cell offsets for a piece kind. Puzzle size 1 or 2. */
+    /** Base (rotation 0) cell offsets of a puzzle shape; null = SINGLE. */
+    public static List<int[]> shapeCells(PuzzleShape shape) {
+        if (shape == null) shape = PuzzleShape.SINGLE; // corrupt piece: no crash
+        return switch (shape) {
+            case SINGLE -> List.of(new int[]{0,0});
+            case DOMINO -> List.of(new int[]{0,0}, new int[]{0,1});
+            case L3 -> List.of(new int[]{0,0}, new int[]{0,1}, new int[]{1,1});
+            case I3 -> List.of(new int[]{0,0}, new int[]{0,1}, new int[]{0,2});
+            case T4 -> List.of(new int[]{0,0}, new int[]{1,0}, new int[]{2,0}, new int[]{1,1});
+            case O4 -> List.of(new int[]{0,0}, new int[]{1,0}, new int[]{0,1}, new int[]{1,1});
+            case L4 -> List.of(new int[]{0,0}, new int[]{0,1}, new int[]{0,2}, new int[]{1,2});
+        };
+    }
+
+    /** Puzzle shape cells at a rotation, normalised to a (0,0) origin. */
+    public static List<int[]> puzzleCells(PuzzleShape shape, int rotation) {
+        return rotateCells(shapeCells(shape), rotation);
+    }
+
+    /** Default shape for a bare puzzle size (legacy size-only pieces). */
+    public static PuzzleShape defaultShapeForSize(int puzzleSize) {
+        return switch (puzzleSize) {
+            case 2 -> PuzzleShape.DOMINO;
+            case 3 -> PuzzleShape.L3;
+            default -> puzzleSize >= 4 ? PuzzleShape.T4 : PuzzleShape.SINGLE;
+        };
+    }
+
+    /**
+     * Base (rotation 0) cell offsets for a piece kind. Legacy size-only
+     * entry point kept for compatibility: PUZZLE resolves by size via
+     * {@link #defaultShapeForSize(int)} (1/2 exactly as before); real
+     * puzzle pieces should use {@link Piece#cellsAt(int)} so their
+     * actual shape is honoured.
+     */
     public static List<int[]> baseCells(PieceKind kind, int puzzleSize) {
         if (kind == null) return List.of(); // corrupt piece: no shape, no crash
         return switch (kind) {
@@ -208,16 +310,18 @@ public final class Core {
             case PICKAXE -> List.of(new int[]{0,0}, new int[]{1,0}, new int[]{2,0}, new int[]{1,1});
             // Small T (3 cells) so starter tools stay within 12 cells.
             case SHOVEL -> List.of(new int[]{0,0}, new int[]{1,0}, new int[]{1,1});
-            case PUZZLE -> puzzleSize >= 2
-                    ? List.of(new int[]{0,0}, new int[]{0,1})
-                    : List.of(new int[]{0,0});
+            case PUZZLE -> shapeCells(defaultShapeForSize(puzzleSize));
             default -> List.of(new int[]{0,0});
         };
     }
 
     public static List<int[]> rotatedCells(PieceKind kind, int puzzleSize, int rotation) {
+        return rotateCells(baseCells(kind, puzzleSize), rotation);
+    }
+
+    private static List<int[]> rotateCells(List<int[]> base, int rotation) {
         List<int[]> cells = new ArrayList<>();
-        for (int[] c : baseCells(kind, puzzleSize)) {
+        for (int[] c : base) {
             int x = c[0], y = c[1];
             for (int i = 0; i < (rotation & 3); i++) { int t = x; x = -y; y = t; }
             cells.add(new int[]{x, y});
@@ -226,6 +330,23 @@ public final class Core {
         int minY = cells.stream().mapToInt(c -> c[1]).min().orElse(0);
         for (int[] c : cells) { c[0] -= minX; c[1] -= minY; }
         return cells;
+    }
+
+    /**
+     * Cells one expansion card grants (0.9.0 user feedback: upgrades
+     * gave too little). Base 4 cells, +1 from level 15, +1 from level
+     * 30, capped by the cells still truly unlockable
+     * ({@code remaining = 54 - unlocked - trayPuzzleCells}); when the
+     * grant would leave exactly one cell behind it takes that cell too,
+     * so the board never ends with a stranded 1-cell tail. The tail
+     * rule makes the maximum grant 7 (remaining 7 at level 30+).
+     */
+    public static int expansionGrantCells(int level, int remaining) {
+        if (remaining <= 0) return 0;
+        int base = 4 + (level >= 15 ? 1 : 0) + (level >= 30 ? 1 : 0);
+        int total = Math.min(remaining, base);
+        if (remaining - total == 1) total = remaining; // no 1-cell tail
+        return total;
     }
 
     public static final class Piece {
@@ -238,7 +359,8 @@ public final class Core {
         public boolean inGrid = false;
         public int durability, maxDurability;
         public int cooldown = 0;
-        public int puzzleSize = 1;          // PUZZLE only
+        public int puzzleSize = 1;          // PUZZLE only, == puzzleShape.cellCount
+        public PuzzleShape puzzleShape = PuzzleShape.SINGLE; // PUZZLE only
         public int count = 1;               // MATERIAL stack count in one cell
         public int nutrition = 5;           // FOOD only (bread default)
         public float saturation = 6.0f;     // FOOD only
@@ -255,13 +377,55 @@ public final class Core {
                     || kind == PieceKind.PICKAXE || kind == PieceKind.SHOVEL;
         }
         public boolean broken() { return isTool() && durability <= 0; }
-        public List<int[]> cells() { return rotatedCells(kind, puzzleSize, rotation); }
+
+        /** Set the puzzle shape, keeping puzzleSize in sync with it. */
+        public void setPuzzleShape(PuzzleShape shape) {
+            puzzleShape = shape == null ? PuzzleShape.SINGLE : shape;
+            puzzleSize = puzzleShape.cellCount;
+        }
+
+        /**
+         * Reconcile puzzleShape/puzzleSize after direct field writes
+         * (legacy code sets only puzzleSize, e.g. a 2-cell puzzle item;
+         * newer code may set only the shape). A bare size with the
+         * default SINGLE shape derives the default shape for that size;
+         * otherwise the shape wins and the size follows it. No-op for
+         * non-puzzle pieces beyond repairing a null shape.
+         */
+        public void syncPuzzleShape() {
+            if (kind != PieceKind.PUZZLE) {
+                if (puzzleShape == null) puzzleShape = PuzzleShape.SINGLE;
+                return;
+            }
+            if (puzzleShape == null) {
+                setPuzzleShape(defaultShapeForSize(puzzleSize));
+            } else if (puzzleShape == PuzzleShape.SINGLE && puzzleSize > 1) {
+                setPuzzleShape(defaultShapeForSize(puzzleSize));
+            } else {
+                puzzleSize = puzzleShape.cellCount;
+            }
+        }
+
+        /** The shape actually used for placement/rendering (synced). */
+        public PuzzleShape effectivePuzzleShape() {
+            syncPuzzleShape();
+            return puzzleShape;
+        }
+
+        public List<int[]> cells() { return cellsAt(rotation); }
+
+        /** Cells at an explicit rotation; PUZZLE uses its real shape. */
+        public List<int[]> cellsAt(int rot) {
+            if (kind == PieceKind.PUZZLE) return puzzleCells(effectivePuzzleShape(), rot);
+            return rotatedCells(kind, puzzleSize, rot);
+        }
         public int cellCount() { return cells().size(); }
         public Piece copy() {
+            syncPuzzleShape();
             Piece p = new Piece(); p.id = id; p.kind = kind; p.tier = tier; p.material = material;
             p.mode = mode; p.x = x; p.y = y; p.rotation = rotation; p.inGrid = inGrid;
             p.durability = durability; p.maxDurability = maxDurability; p.cooldown = cooldown;
-            p.puzzleSize = puzzleSize; p.count = count;
+            p.puzzleSize = puzzleSize; p.puzzleShape = puzzleShape; p.count = count;
             p.nutrition = nutrition; p.saturation = saturation; p.itemId = itemId; p.tag = tag;
             return p;
         }
@@ -329,10 +493,14 @@ public final class Core {
         }
         /** Unlocked cells (legacy name kept for callers). */
         public int capacity() { return unlockedCount(); }
-        /** Cells one expansion card eventually adds (a 2-cell puzzle piece). */
-        /** Cells the next expansion card actually grants (1 at 53/54). */
+        /**
+         * Cells the next expansion card actually grants, counting tray
+         * puzzle cells as already claimed (UI/card text). Mirrors
+         * {@link #grantExpansionPieces()} exactly.
+         */
         public int nextStageGain() {
-            return Math.max(0, Math.min(2, GRID_CELLS - unlockedCount()));
+            int remaining = GRID_CELLS - unlockedCount() - trayPuzzleCells();
+            return expansionGrantCells(level, remaining);
         }
 
         private void syncStageMirror() { stage = stageFromLegacyCapacity(unlockedCount()); }
@@ -446,7 +614,7 @@ public final class Core {
         public int trayPuzzleCells() {
             int n = 0;
             for (Piece p : pieces)
-                if (!p.inGrid && p.kind == PieceKind.PUZZLE) n += p.puzzleSize;
+                if (!p.inGrid && p.kind == PieceKind.PUZZLE) n += p.cellCount();
             return n;
         }
 
@@ -532,7 +700,7 @@ public final class Core {
         public boolean canPlace(Piece piece, int x, int y, int rotation) {
             if (piece == null || piece.kind == PieceKind.PUZZLE) return false; // puzzle pieces unlock, not occupy
             Set<Long> occ = occupiedExcept(piece.id);
-            for (int[] c : rotatedCells(piece.kind, piece.puzzleSize, rotation)) {
+            for (int[] c : piece.cellsAt(rotation)) {
                 int cx = x + c[0], cy = y + c[1];
                 if (!isUnlocked(cx, cy)) return false;
                 if (occ.contains(key(cx, cy))) return false;
@@ -577,7 +745,7 @@ public final class Core {
         public boolean canPlacePuzzle(Piece piece, int x, int y, int rotation) {
             if (piece == null || piece.kind != PieceKind.PUZZLE || piece.inGrid) return false;
             Set<Long> occ = occupiedExcept(piece.id);
-            for (int[] c : rotatedCells(piece.kind, piece.puzzleSize, rotation)) {
+            for (int[] c : piece.cellsAt(rotation)) {
                 int cx = x + c[0], cy = y + c[1];
                 if (cx < 0 || cy < 0 || cx >= GRID_W || cy >= GRID_H) return false;
                 if (isUnlocked(cx, cy)) return false;      // must unlock new cells
@@ -590,7 +758,7 @@ public final class Core {
         public boolean placePuzzlePiece(int id, int x, int y, int rotation) {
             Piece p = byId(id);
             if (!canPlacePuzzle(p, x, y, rotation)) return false;
-            for (int[] c : rotatedCells(p.kind, p.puzzleSize, rotation))
+            for (int[] c : p.cellsAt(rotation))
                 unlocked[(y + c[1]) * GRID_W + (x + c[0])] = true;
             pieces.remove(p);
             syncStageMirror();
@@ -598,17 +766,33 @@ public final class Core {
         }
 
         /**
-         * Right-click split (video): a 2-cell puzzle piece in the tray
-         * becomes two 1-cell puzzle pieces. Tools can never be split;
-         * right-clicking a tool cycles its mode instead.
+         * Right-click split (video): a tray puzzle piece breaks into
+         * smaller pieces totalling the same cells — 4 cells become two
+         * DOMINOes, 3 become DOMINO + SINGLE, 2 become two SINGLEs, a
+         * SINGLE cannot split. Tools can never be split; right-clicking
+         * a tool cycles its mode instead. New pieces are inserted right
+         * after the original (halves stay adjacent) and keep its
+         * source item id.
          */
         public boolean splitPuzzle(int id) {
             Piece p = byId(id);
-            if (p == null || p.kind != PieceKind.PUZZLE || p.inGrid || p.puzzleSize < 2) return false;
-            p.puzzleSize = 1;
-            Piece extra = new Piece(allocPieceId(), PieceKind.PUZZLE);
-            extra.puzzleSize = 1;
-            pieces.add(pieces.indexOf(p) + 1, extra); // halves stay adjacent
+            if (p == null || p.kind != PieceKind.PUZZLE || p.inGrid) return false;
+            List<PuzzleShape> parts = switch (p.effectivePuzzleShape().cellCount) {
+                case 4 -> List.of(PuzzleShape.DOMINO, PuzzleShape.DOMINO);
+                case 3 -> List.of(PuzzleShape.DOMINO, PuzzleShape.SINGLE);
+                case 2 -> List.of(PuzzleShape.SINGLE, PuzzleShape.SINGLE);
+                default -> List.of();
+            };
+            if (parts.isEmpty()) return false;
+            p.setPuzzleShape(parts.get(0));
+            p.rotation = 0;
+            int at = pieces.indexOf(p) + 1;
+            for (int i = 1; i < parts.size(); i++) {
+                Piece extra = new Piece(allocPieceId(), PieceKind.PUZZLE);
+                extra.setPuzzleShape(parts.get(i));
+                extra.itemId = p.itemId; // source item retained on every part
+                pieces.add(at++, extra);
+            }
             return true;
         }
 
@@ -748,6 +932,101 @@ public final class Core {
             else choicesSinceExpansion = Math.min(2, choicesSinceExpansion + 1);
         }
 
+        /**
+         * Shape decompositions for an expansion grant of {@code total}
+         * cells (0.9.0): one entry is picked at random so consecutive
+         * expansions hand out different puzzles. Totals 1-6 per design;
+         * 7 only occurs via the no-1-cell-tail rule at level 30+.
+         */
+        private static List<List<PuzzleShape>> expansionDecompositions(int total) {
+            return switch (total) {
+                case 1 -> List.of(List.of(PuzzleShape.SINGLE));
+                case 2 -> List.of(List.of(PuzzleShape.DOMINO));
+                case 3 -> List.of(
+                        List.of(PuzzleShape.L3),
+                        List.of(PuzzleShape.I3),
+                        List.of(PuzzleShape.DOMINO, PuzzleShape.SINGLE));
+                case 4 -> List.of(
+                        List.of(PuzzleShape.T4),
+                        List.of(PuzzleShape.O4),
+                        List.of(PuzzleShape.L4),
+                        List.of(PuzzleShape.L3, PuzzleShape.SINGLE),
+                        List.of(PuzzleShape.I3, PuzzleShape.SINGLE),
+                        List.of(PuzzleShape.DOMINO, PuzzleShape.DOMINO));
+                case 5 -> List.of(
+                        List.of(PuzzleShape.T4, PuzzleShape.SINGLE),
+                        List.of(PuzzleShape.O4, PuzzleShape.SINGLE),
+                        List.of(PuzzleShape.L3, PuzzleShape.DOMINO),
+                        List.of(PuzzleShape.I3, PuzzleShape.DOMINO));
+                case 6 -> List.of(
+                        List.of(PuzzleShape.T4, PuzzleShape.DOMINO),
+                        List.of(PuzzleShape.O4, PuzzleShape.DOMINO),
+                        List.of(PuzzleShape.L3, PuzzleShape.L3),
+                        List.of(PuzzleShape.L3, PuzzleShape.I3));
+                case 7 -> List.of(
+                        List.of(PuzzleShape.T4, PuzzleShape.L3),
+                        List.of(PuzzleShape.O4, PuzzleShape.L3),
+                        List.of(PuzzleShape.T4, PuzzleShape.I3),
+                        List.of(PuzzleShape.L4, PuzzleShape.L3));
+                default -> List.of();
+            };
+        }
+
+        /**
+         * Grant one expansion card's puzzle pieces into the tray and
+         * return them (empty when nothing is left to unlock). Total
+         * cells follow {@link #expansionGrantCells(int, int)}; the
+         * shape decomposition is random but reproducible from
+         * offerSeed/offerCount/level, so server and tests agree.
+         * Cells unlock only when a piece is dragged onto locked cells.
+         */
+        public List<Piece> grantExpansionPieces() {
+            int remaining = GRID_CELLS - unlockedCount() - trayPuzzleCells();
+            int total = expansionGrantCells(level, remaining);
+            if (total <= 0) return List.of();
+            // SplitMix-style mix so nearby seeds/counts still scatter
+            // across the decomposition table.
+            long z = offerSeed + 0x9E3779B97F4A7C15L * (offerCount + 1L)
+                    + 0xBF58476D1CE4E5B9L * level;
+            z = (z ^ (z >>> 30)) * 0xBF58476D1CE4E5B9L;
+            z = (z ^ (z >>> 27)) * 0x94D049BB133111EBL;
+            Random rng = new Random(z ^ (z >>> 31));
+            List<List<PuzzleShape>> options = expansionDecompositions(total);
+            List<PuzzleShape> shapes = options.get(rng.nextInt(options.size()));
+            List<Piece> granted = new ArrayList<>();
+            for (PuzzleShape shape : shapes) {
+                Piece p = add(PieceKind.PUZZLE, false, -1, -1, 0);
+                p.setPuzzleShape(shape);
+                // Source item so Alt-recycle works on a full board
+                // (pieceToPouch refuses pieces with no itemId).
+                p.itemId = "puzzlebackpack:puzzle_piece";
+                granted.add(p);
+            }
+            return granted;
+        }
+
+        /**
+         * Bonus material bundled with a non-expansion card
+         * (supplement design, 0.9.0 user feedback: upgrades gave too
+         * little). Merges into a same-material grid piece when one
+         * exists; otherwise goes to the pouch; whatever fits neither
+         * stays as a stranded MATERIAL piece, which the server
+         * migrates into the pouch or drops — never silently lost.
+         */
+        private void grantBonus(Material material, String itemId, int count) {
+            if (count <= 0) return;
+            // addMaterialCount merges the whole count into the grid
+            // piece (non-null) or does nothing (null, no grid piece).
+            if (addMaterialCount(material, itemId, count) != null) return;
+            int left = pouchAdd(itemId, count, 64);
+            if (left > 0) {
+                Piece p = add(PieceKind.MATERIAL, false, -1, -1, 0);
+                p.material = material;
+                p.count = left;
+                p.itemId = itemId;
+            }
+        }
+
         public boolean chooseUpgrade(UpgradeCard card) {
             if (card == null || pendingUpgrades <= 0) return false;
             List<UpgradeCard> offer = upgradeChoices();
@@ -756,50 +1035,72 @@ public final class Core {
             noteOfferLeft(offer);
             issuedOffer = null;
             offerCount++;
+            // Every non-expansion card also bundles bonus material
+            // (supplement design, see grantBonus): GEAR/HOURGLASS
+            // redstone x8, MIRROR/BLADE iron x4, MINER coal x16,
+            // HARVEST/FRUGAL/KILLING bone x8, LOOP_SPEED(_8) redstone
+            // x4, VITALITY bone x4, REPAIR iron x2.
             switch (card) {
-                case BACKPACK -> {
-                    // Puzzle piece into the tray; cells unlock on drag.
-                    // At 53/54 only one cell remains: give a 1-cell piece
-                    // instead of a stranded half.
-                    Piece p = add(PieceKind.PUZZLE, false, -1, -1, 0);
-                    // Size by cells still truly unlockable: tray puzzle
-                    // pieces already claim part of the remaining board,
-                    // so 52 unlocked + 1 tray cell grants only 1 more.
-                    int remaining = GRID_CELLS - unlockedCount() - trayPuzzleCells();
-                    p.puzzleSize = remaining >= 2 ? 2 : 1;
-                    // Source item so Alt-recycle works on a full board
-                    // (pieceToPouch refuses pieces with no itemId).
-                    p.itemId = "puzzlebackpack:puzzle_piece";
+                case BACKPACK -> grantExpansionPieces(); // shapes into tray; unlock on drag
+                case VITALITY -> {
+                    if (!vitalityAtCap()) vitality++;
+                    grantBonus(Material.BONE, "minecraft:bone", 4);
                 }
-                case VITALITY -> { if (!vitalityAtCap()) vitality++; }
-                case LOOP_SPEED -> speedBonusPercent += 5;   // 熟能生巧 +5%, stacks
-                case LOOP_SPEED_8 -> speedBonusPercent += 8; // rarer +8% version
+                case LOOP_SPEED -> {   // 熟能生巧 +5%, stacks
+                    speedBonusPercent += 5;
+                    grantBonus(Material.REDSTONE, "minecraft:redstone", 4);
+                }
+                case LOOP_SPEED_8 -> { // rarer +8% version
+                    speedBonusPercent += 8;
+                    grantBonus(Material.REDSTONE, "minecraft:redstone", 4);
+                }
                 case MIRROR -> {
                     // Reward item goes to the pouch, drag it into the
                     // grid; overflow piece is migrated/dropped server-side.
                     if (pouchAdd("puzzlebackpack:mirror_shard", 1, 64) > 0)
                         add(PieceKind.MIRROR, false, -1, -1, 0).itemId = "puzzlebackpack:mirror_shard";
+                    grantBonus(Material.IRON, "minecraft:iron_ingot", 4);
                 }
                 case GEAR -> {
                     // Reward item goes to the pouch, drag it into the
                     // grid; overflow piece is migrated/dropped server-side.
                     if (pouchAdd("puzzlebackpack:gear", 1, 64) > 0)
                         add(PieceKind.GEAR, false, -1, -1, 0).itemId = "puzzlebackpack:gear";
+                    grantBonus(Material.REDSTONE, "minecraft:redstone", 8);
                 }
                 case HOURGLASS -> {
                     // Reward item goes to the pouch, drag it into the
                     // grid; overflow piece is migrated/dropped server-side.
                     if (pouchAdd("puzzlebackpack:hourglass", 1, 64) > 0)
                         add(PieceKind.HOURGLASS, false, -1, -1, 0).itemId = "puzzlebackpack:hourglass";
+                    grantBonus(Material.REDSTONE, "minecraft:redstone", 8);
                 }
                 // Clamp like FRUGAL/VITALITY: a stale issued offer at
                 // 5 stacks must not push past the card's stated cap.
-                case KILLING -> killingStacks = Math.min(5, killingStacks + 1);
-                case REPAIR -> { for (Piece p : pieces) if (p.isTool()) p.durability = p.maxDurability; }
-                case BLADE -> bladeBonus += 2;
-                case MINER -> minerBonus += 1;
-                case HARVEST -> harvestBonus += 1;
-                case FRUGAL -> frugalPercent = Math.min(80, frugalPercent + 20);
+                case KILLING -> {
+                    killingStacks = Math.min(5, killingStacks + 1);
+                    grantBonus(Material.BONE, "minecraft:bone", 8);
+                }
+                case REPAIR -> {
+                    for (Piece p : pieces) if (p.isTool()) p.durability = p.maxDurability;
+                    grantBonus(Material.IRON, "minecraft:iron_ingot", 2);
+                }
+                case BLADE -> {
+                    bladeBonus += 2;
+                    grantBonus(Material.IRON, "minecraft:iron_ingot", 4);
+                }
+                case MINER -> {
+                    minerBonus += 1;
+                    grantBonus(Material.COAL, "minecraft:coal", 16);
+                }
+                case HARVEST -> {
+                    harvestBonus += 1;
+                    grantBonus(Material.BONE, "minecraft:bone", 8);
+                }
+                case FRUGAL -> {
+                    frugalPercent = Math.min(80, frugalPercent + 20);
+                    grantBonus(Material.BONE, "minecraft:bone", 8);
+                }
             }
             // Pre-issue the next offer now (after the card's effect, so
             // pool availability is current): the snapshot synced to the
