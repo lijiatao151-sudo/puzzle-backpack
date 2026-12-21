@@ -40,4 +40,18 @@ public final class ClientData {
     public static void tickLocal() {
         if (data.initialized) data.tickCooldowns();
     }
+    /**
+     * Own tool started a swing/dig: set its cooldown locally so the
+     * HUD bar starts immediately without a full sync packet per
+     * swing (0.12.1 perf). Server remains authoritative; the hit /
+     * break sync overwrites this mirror.
+     */
+    public static void onOwnStrike(int pieceId) {
+        if (!data.initialized) return;
+        for (var p : data.pieces)
+            if (p.id == pieceId && p.inGrid && p.isTool()) {
+                p.cooldown = data.effectiveCooldown(p);
+                return;
+            }
+    }
 }

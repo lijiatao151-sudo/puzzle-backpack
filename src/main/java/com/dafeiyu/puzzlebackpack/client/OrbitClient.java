@@ -67,6 +67,9 @@ public final class OrbitClient {
     private static final int MODE_MINING = 1;
     private static final int MODE_CANCEL = 2;
     private static final long CANCEL_MS = 250;
+    private static final long[] AFTERIMAGE_LAGS = {70, 140};
+    private static final float[] AFTERIMAGE_SCALES = {0.72f, 0.5f};
+    private static long lastPruneTick = -1;
     private static final long MINING_FLIGHT_MS = 250;
 
     private static final class Strike {
@@ -219,13 +222,19 @@ public final class OrbitClient {
         // Bound client state to players still in this level: entries
         // for players who left the dimension/server must not pile up
         // until logout (the server resends on start-tracking/respawn).
-        PRESENT.clear(); // reused: no per-frame set allocation
-        for (Player player : mc.level.players()) PRESENT.add(player.getUUID());
-        ORBITS.keySet().retainAll(PRESENT);
-        KNOWN.retainAll(PRESENT);
-        // A long mining knock of a player who left must not resume
-        // mid-air if they reappear inside its duration.
-        STRIKES.keySet().removeIf(k -> !PRESENT.contains(k.player()));
+        // 0.12.1 perf: membership pruning every 20 ticks, not every
+        // frame (two retainAll + removeIf over hash sets at 144fps).
+        long gameTick = mc.level.getGameTime();
+        if (gameTick - lastPruneTick >= 20 || lastPruneTick < 0) {
+            lastPruneTick = gameTick;
+            PRESENT.clear(); // reused: no per-frame set allocation
+            for (Player player : mc.level.players()) PRESENT.add(player.getUUID());
+            ORBITS.keySet().retainAll(PRESENT);
+            KNOWN.retainAll(PRESENT);
+            // A long mining knock of a player who left must not resume
+            // mid-air if they reappear inside its duration.
+            STRIKES.keySet().removeIf(k -> !PRESENT.contains(k.player()));
+        }
 
         for (Player player : mc.level.players()) {
             if (player.isSpectator() || player.isCreative() || !player.isAlive()) continue;
@@ -237,6 +246,10 @@ public final class OrbitClient {
             double py = Mth.lerp(partial, player.yo, player.getY());
             double pz = Mth.lerp(partial, player.zo, player.getZ());
             int total = tools.size();
+            // One light sample per player per frame shared by all their
+            // orbiting tools (was: getLightColor + BlockPos per tool).
+            int playerLight = LevelRenderer.getLightColor(mc.level,
+                    BlockPos.containing(px, py + 1.0, pz));
 
             for (int i = 0; i < total; i++) {
                 OrbitEntry entry = tools.get(i);
@@ -287,7 +300,7 @@ public final class OrbitClient {
                             .stackOf(entry.itemId, 1, entry.tag);
                 if (entry.stack.isEmpty()) continue;
                 float scale = Core.orbitScale(total, ring);
-                drew |= drawTool(mc, entry.stack, pos, yaw, tilt, scale, cam, pose, buffers);
+                drew |= drawTool(mc, entry.stack, pos, yaw, tilt, scale, cam, pose, buffers, playerLight);
                 // Attack afterimages: the same pose 70/140ms ago,
                 // smaller, so the swing reads as a fast arc.
                 if (anim != null && strike != null && strike.mode == MODE_ATTACK) {
@@ -300,7 +313,7 @@ public final class OrbitClient {
         // Prune expired strikes every frame, each by its own duration
         // (manual strikes and strikes of culled players are not
         // removed by the orbit loop above).
-        STRIKES.values().removeIf(s -> s.expired(tickFloat));
+        if (!STRIKES.isEmpty()) STRIKES.values().removeIf(s -> s.expired(tickFloat));
     }
 
     /** Manual tools do not orbit, but their strike still animates
@@ -309,8 +322,9 @@ public final class OrbitClient {
                                                List<OrbitEntry> orbiting, float partial,
                                                double tickFloat, Vec3 cam, PoseStack pose,
                                                MultiBufferSource.BufferSource buffers) {
+        if (STRIKES.isEmpty()) return false; // no scan, no Vec3 (round2)
         boolean drew = false;
-        Vec3 home = manualHome(player, partial);
+        Vec3 home = null; // lazy: only if a manual strike exists
         for (Map.Entry<StrikeKey, Strike> en : STRIKES.entrySet()) {
             if (!en.getKey().player().equals(player.getUUID())) continue;
             int pieceId = en.getKey().pieceId();
@@ -321,6 +335,7 @@ public final class OrbitClient {
             if (strike.itemId == null || strike.itemId.isEmpty()) continue;
             long elapsed = strike.elapsedMs(tickFloat);
             if (elapsed >= strike.durationMs) continue; // pruned after render
+            if (home == null) home = manualHome(player, partial);
             Anim anim = strikeAnim(mc, player, strike, home, partial, elapsed);
             if (anim == null) continue;
             if (strike.stack == null)
@@ -360,8 +375,10 @@ public final class OrbitClient {
         boolean drew = false;
         // Older = smaller. Poses come from the same strikeAnim the
         // tool itself used, evaluated at t-70ms / t-140ms.
-        long[] lags = {70, 140};
-        float[] scales = {0.72f, 0.5f};
+        // static constants: these arrays were allocated per strike
+        // per frame (0.12.1 perf)
+        long[] lags = AFTERIMAGE_LAGS;
+        float[] scales = AFTERIMAGE_SCALES;
         for (int i = 0; i < lags.length; i++) {
             long ghostElapsed = elapsed - lags[i];
             if (ghostElapsed < 0) continue;
@@ -380,7 +397,14 @@ public final class OrbitClient {
                                     float yaw, float tilt, float scale, Vec3 cam,
                                     PoseStack pose,
                                     MultiBufferSource.BufferSource buffers) {
-        int light = LevelRenderer.getLightColor(mc.level, BlockPos.containing(pos));
+        return drawTool(mc, stack, pos, yaw, tilt, scale, cam, pose, buffers, -1);
+    }
+    private static boolean drawTool(Minecraft mc, ItemStack stack, Vec3 pos,
+                                    float yaw, float tilt, float scale, Vec3 cam,
+                                    PoseStack pose,
+                                    MultiBufferSource.BufferSource buffers, int light) {
+        if (light < 0)
+            light = LevelRenderer.getLightColor(mc.level, BlockPos.containing(pos));
         pose.pushPose();
         pose.translate(pos.x - cam.x, pos.y - cam.y, pos.z - cam.z);
         pose.mulPose(Axis.YP.rotationDegrees(yaw));

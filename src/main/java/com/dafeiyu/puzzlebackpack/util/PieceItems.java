@@ -14,18 +14,35 @@ import net.minecraftforge.registries.ForgeRegistries;
 public final class PieceItems {
     private PieceItems() {}
 
+    // 0.12.1 perf: registry lookups cached both ways. Registries are
+    // frozen after mod loading, so id<->Item never changes; idOf ran
+    // per pouch sweep slot and itemOf per icon stack per frame.
+    private static final java.util.Map<String, Item> ITEM_CACHE =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    private static final java.util.Map<Item, String> ID_CACHE =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
     public static String idOf(ItemStack stack) {
-        ResourceLocation rl = ForgeRegistries.ITEMS.getKey(stack.getItem());
-        return rl == null ? "" : rl.toString();
+        Item item = stack.getItem();
+        String hit = ID_CACHE.get(item);
+        if (hit != null) return hit;
+        ResourceLocation rl = ForgeRegistries.ITEMS.getKey(item);
+        String id = rl == null ? "" : rl.toString();
+        if (!id.isEmpty()) ID_CACHE.put(item, id);
+        return id;
     }
 
     public static Item itemOf(String id) {
         if (id == null || id.isEmpty()) return Items.AIR;
+        Item hit = ITEM_CACHE.get(id);
+        if (hit != null) return hit;
         // Corrupt saves may hold invalid ids; never throw on render/route.
         ResourceLocation rl = ResourceLocation.tryParse(id);
         if (rl == null) return Items.AIR;
         Item item = ForgeRegistries.ITEMS.getValue(rl);
-        return item == null ? Items.AIR : item;
+        if (item == null) return Items.AIR;
+        ITEM_CACHE.put(id, item);
+        return item;
     }
 
     public static ItemStack stackOf(String id, int count) {
@@ -149,7 +166,11 @@ public final class PieceItems {
         if (item == Items.AIR) return null;
         Piece p = null;
         if (item instanceof SwordItem) p = new Piece(newId, PieceKind.SWORD);
-        else if (item instanceof AxeItem) p = new Piece(newId, PieceKind.AXE);
+        // Hoes join the axe division (supplement mapping, 0.12.1):
+        // video shows no hoe, but a hoe that cannot enter the grid
+        // at all was a dead item; leaves/bamboo are its fast blocks.
+        else if (item instanceof AxeItem || item instanceof HoeItem)
+            p = new Piece(newId, PieceKind.AXE);
         else if (item instanceof PickaxeItem) p = new Piece(newId, PieceKind.PICKAXE);
         else if (item instanceof ShovelItem) p = new Piece(newId, PieceKind.SHOVEL);
         else if (item == PuzzleBackpackMod.GEAR.get()) p = new Piece(newId, PieceKind.GEAR);
@@ -180,6 +201,35 @@ public final class PieceItems {
 
     public static boolean convertible(String itemId) {
         return toPiece(itemId, -1) != null;
+    }
+
+    /**
+     * Shared read-only icon stack for rendering (0.12.1 perf): the
+     * backpack screen rebuilt every piece's stack (registry lookup +
+     * tag copy) every frame. Keyed by itemId+tag, bounded. Callers
+     * must NOT mutate the result -- renderItem/tooltip/food reads
+     * only; anything that writes (toolStack damage) uses iconStack.
+     */
+    private static final java.util.Map<String, ItemStack> ICON_CACHE =
+            java.util.Collections.synchronizedMap(
+                    new java.util.LinkedHashMap<>(64, 0.75f, true) {
+                        @Override protected boolean removeEldestEntry(
+                                java.util.Map.Entry<String, ItemStack> e) {
+                            return size() > 256;
+                        }
+                    });
+    public static ItemStack iconStackShared(Piece p) {
+        if (p == null) return ItemStack.EMPTY;
+        String key = (p.itemId == null ? "" : p.itemId) + "\n"
+                + (p.tag == null ? "" : p.tag) + "\n"
+                + (p.kind == null ? "?" : p.kind.name()) + "\n"
+                + (p.material == null ? "?" : p.material.name());
+        if (key.length() > 8192) return iconStack(p);
+        ItemStack hit = ICON_CACHE.get(key);
+        if (hit != null) return hit;
+        ItemStack built = iconStack(p);
+        ICON_CACHE.put(key, built);
+        return built;
     }
 
     public static ItemStack iconStack(Piece p) {

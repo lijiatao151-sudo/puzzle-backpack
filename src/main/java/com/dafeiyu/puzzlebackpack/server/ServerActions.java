@@ -32,7 +32,15 @@ public final class ServerActions {
 
     private ServerActions() {}
 
+    /** Sync now, persist coalesced within 2s (0.12.1 perf: the NBT
+     *  rewrite per swing/pickup was a main frame-spike source).
+     *  Logout/death/stop flush immediately. */
     public static void syncAndSave(ServerPlayer player) {
+        PlayerData.saveDelayed(player);
+        ModNetwork.sync(player);
+    }
+    /** Immediate persist + sync for irreversible moments. */
+    public static void syncAndSaveNow(ServerPlayer player) {
         PlayerData.save(player);
         ModNetwork.sync(player);
     }
@@ -261,6 +269,11 @@ public final class ServerActions {
                 // Rate-limit sync requests (screen init asks once).
                 long now = player.level().getGameTime();
                 Long last = LAST_SYNC_REQUEST.get(player.getUUID());
+                // Screen init asks right after openBackpack already
+                // synced: skip the duplicate full sync (seq-gap
+                // resyncs arrive >10 ticks after the last sync in
+                // practice and still go through).
+                if (now - ModNetwork.lastSyncTick(player) < 10) return;
                 if (!rateLimited(last, now, 10)) {
                     LAST_SYNC_REQUEST.put(player.getUUID(), now);
                     ModNetwork.sync(player);

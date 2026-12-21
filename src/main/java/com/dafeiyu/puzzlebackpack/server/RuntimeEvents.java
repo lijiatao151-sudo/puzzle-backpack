@@ -454,15 +454,26 @@ public class RuntimeEvents {
 
     // ---------- strict tool division ----------
     /** Multi-tag blocks: use whichever division tool is actually ready. */
+    // Hoe blocks join the axe division (hoe items are axe pieces):
+    // wart/hay/sponge/sculk/moss etc. were a bare-hand bypass.
     private static final PieceKind[] DIVISION_KINDS =
-            {PieceKind.AXE, PieceKind.PICKAXE, PieceKind.SHOVEL};
+            {PieceKind.AXE, PieceKind.PICKAXE, PieceKind.SHOVEL, PieceKind.AXE};
     @SuppressWarnings("unchecked")
     private static final net.minecraft.tags.TagKey<net.minecraft.world.level.block.Block>[]
             DIVISION_TAGS = new net.minecraft.tags.TagKey[]{
                     BlockTags.MINEABLE_WITH_AXE, BlockTags.MINEABLE_WITH_PICKAXE,
-                    BlockTags.MINEABLE_WITH_SHOVEL};
+                    BlockTags.MINEABLE_WITH_SHOVEL, BlockTags.MINEABLE_WITH_HOE};
 
     private PieceKind requiredKind(BlockState state, BackpackData d) {
+        // Strict division for blocks vanilla leaves tagless (video
+        // 02:30 division; supplement mapping): leaves/bamboo are axe
+        // work, cobweb is sword work -- no more bare-hand bypass.
+        if (state.is(BlockTags.LEAVES)
+                || state.is(net.minecraft.world.level.block.Blocks.BAMBOO)
+                || state.is(net.minecraft.world.level.block.Blocks.BAMBOO_SAPLING))
+            return PieceKind.AXE;
+        if (state.is(net.minecraft.world.level.block.Blocks.COBWEB))
+            return PieceKind.SWORD;
         PieceKind first = null;
         for (int i = 0; i < DIVISION_KINDS.length; i++) {
             if (!state.is(DIVISION_TAGS[i])) continue;
@@ -508,7 +519,9 @@ public class RuntimeEvents {
         Piece tool = readyTool(d, kind, neededTier(e.getState()));
         if (tool != null) {
             int eff = PieceItems.enchantLevel(tool, Enchantments.BLOCK_EFFICIENCY);
-            e.setNewSpeed((tool.tier.mineSpeed + (eff > 0 ? eff * eff + 1 : 0))
+            e.setNewSpeed((Core.baseMineSpeed(kind, tool.tier,
+                            e.getState().is(net.minecraft.world.level.block.Blocks.COBWEB))
+                            + (eff > 0 ? eff * eff + 1 : 0))
                     * miningMultiplier(sp));
         }
         else e.setNewSpeed(Math.max(0.2f, e.getOriginalSpeed() * 0.25f));
@@ -619,6 +632,7 @@ public class RuntimeEvents {
         final int totalTicks;
         int elapsed = 0;
         long lastKnockTick;
+        int lastCrackStage = -1; // 0.12.1: crack packet only on change
         Mining(BlockPos pos, PieceKind kind, int pieceId, BlockState state,
                int totalTicks, long startTick) {
             this.pos = pos; this.kind = kind; this.pieceId = pieceId; this.state = state;
@@ -629,6 +643,7 @@ public class RuntimeEvents {
         }
     }
     private final Map<UUID, Mining> activeMining = new HashMap<>();
+    private final Map<UUID, Long> nextTargetScanTick = new HashMap<>();
     /** STARTs we cancelled, by player+pos, so the matching client
      *  ABORT can be cancelled instead of spamming vanilla's
      *  "Mismatch in destroy block pos" warning (0.10.1). Deliberately
@@ -769,7 +784,9 @@ public class RuntimeEvents {
                                Piece tool, BlockState state) {
         float hardness = state.getDestroySpeed(sp.level(), pos);
         int eff = PieceItems.enchantLevel(tool, Enchantments.BLOCK_EFFICIENCY);
-        float speed = (tool.tier.mineSpeed + (eff > 0 ? eff * eff + 1 : 0))
+        float speed = (Core.baseMineSpeed(kind, tool.tier,
+                        state.is(net.minecraft.world.level.block.Blocks.COBWEB))
+                        + (eff > 0 ? eff * eff + 1 : 0))
                 * (1.0f + 0.10f * PlayerData.get(sp).swiftStacks); // SWIFT card
         int totalTicks = hardness <= 0 ? 1
                 : Core.miningTotalTicks(hardness, speed, miningMultiplier(sp));
@@ -847,8 +864,13 @@ public class RuntimeEvents {
         // still for themselves and for onlookers (0.11.1).
         m.elapsed++;
         if (m.elapsed >= m.totalTicks) { finishMining(sp, m); return; }
-        sp.level().destroyBlockProgress(sp.getId(), m.pos,
-                Core.crackStage(m.elapsed, m.totalTicks));
+        // Crack stages are only 0-9: broadcasting the same stage
+        // every tick was 20 packets/s/player for nothing.
+        int stage = Core.crackStage(m.elapsed, m.totalTicks);
+        if (stage != m.lastCrackStage) {
+            m.lastCrackStage = stage;
+            sp.level().destroyBlockProgress(sp.getId(), m.pos, stage);
+        }
         if (Core.miningKnockDue(time, m.lastKnockTick)) {
             m.lastKnockTick = time;
             sp.level().playSound(null, m.pos, state.getSoundType().getHitSound(),
@@ -862,7 +884,7 @@ public class RuntimeEvents {
                 double len = toEye.length();
                 Vec3 at = len > 1.0e-4 ? centre.add(toEye.scale(0.55 / len)) : centre;
                 sl.sendParticles(new BlockParticleOption(ParticleTypes.BLOCK, state),
-                        at.x, at.y, at.z, 6, 0.25, 0.25, 0.25, 0.05);
+                        at.x, at.y, at.z, 3, 0.25, 0.25, 0.25, 0.05);
             }
         }
     }
@@ -1090,8 +1112,13 @@ public class RuntimeEvents {
         if (sp instanceof net.minecraftforge.common.util.FakePlayer) return;
         restoreHeld(sp); // before sweep: the temp tool must not be pouched
         BackpackData d = PlayerData.get(sp);
-        d.tickCooldowns();
-        if (pendingSave.remove(sp.getUUID())) PlayerData.save(sp);
+        // Hourglass actually cleared a cooldown: sync once so the
+        // client mirror (own phase) converges. Replaces the old
+        // once-a-second correction sync (0.12.1 perf).
+        if (d.tickCooldowns()) ModNetwork.sync(sp);
+        PlayerData.tickDelayedSave(sp);
+        ModNetwork.flushPendingSync(sp); // coalesced same-tick syncs
+        if (pendingSave.remove(sp.getUUID())) PlayerData.saveDelayed(sp); // debounce, not full write/tick
         if (pendingSync.remove(sp.getUUID())) ModNetwork.sync(sp);
         ServerActions.flushCorrectionSync(sp); // rate-limit drops, coalesced
         if (sp.isCreative() || sp.isSpectator() || !sp.isAlive()) {
@@ -1101,6 +1128,11 @@ public class RuntimeEvents {
             return;
         }
         long time = sp.level().getGameTime();
+        // Age out stale break bindings so item-join events stop
+        // scanning a permanent list (0.12.1 round2).
+        if (time % 20 == 0 && !lastBreak.isEmpty())
+            lastBreak.removeIf(lb -> lb.dimension.equals(sp.level().dimension())
+                    && time - lb.tick > 100);
         boolean dirty = false;
         // Sleeping pauses digging, eating and the sword -- including
         // swings already in flight, which whiff instead of landing
@@ -1122,20 +1154,30 @@ public class RuntimeEvents {
         // MAGNET card (100条#43): pull nearby item entities in.
         if (d.magnetStacks > 0 && time % 4 == 0 && !sp.isSleeping()) {
             double radius = 2.0 + d.magnetStacks;
+            // Primitive math, no Vec3 chain per item (0.12.1 perf);
+            // cap processed items so a drop farm cannot spike a tick.
+            double tx = sp.getX(), ty = sp.getY() + 0.5, tz = sp.getZ();
+            int pulled = 0;
             for (var item : sp.level().getEntitiesOfClass(
                     net.minecraft.world.entity.item.ItemEntity.class,
-                    sp.getBoundingBox().inflate(radius))) {
-                if (item.hasPickUpDelay() || item.getOwner() != null
-                        && !item.getOwner().equals(sp.getUUID())) continue;
-                var to = sp.position().add(0, 0.5, 0)
-                        .subtract(item.position());
-                if (to.lengthSqr() > 0.25)
-                    item.setDeltaMovement(to.normalize().scale(0.35));
+                    sp.getBoundingBox().inflate(radius),
+                    it -> !it.hasPickUpDelay()
+                            && (it.getOwner() == null
+                                || it.getOwner().equals(sp.getUUID())))) {
+                if (++pulled > 64) break;
+                double dx = tx - item.getX(), dy = ty - item.getY(),
+                        dz = tz - item.getZ();
+                double lenSqr = dx * dx + dy * dy + dz * dz;
+                if (lenSqr > 0.25) {
+                    double f = 0.35 / Math.sqrt(lenSqr);
+                    item.setDeltaMovement(dx * f, dy * f, dz * f);
+                }
             }
         }
         // Auto sword (video: sword fights by itself, AUTO mode only).
         // Sleeping pauses it: no fighting monsters from bed.
-        if (time % 2 == 0 && !sp.isSleeping()) {
+        if (time % 2 == 0 && !sp.isSleeping() && d.hasReadyAutoSword()
+                && time >= nextTargetScanTick.getOrDefault(sp.getUUID(), 0L)) {
             // Strongest first: hits on one target share a 10-tick
             // window, a weak sword must not consume it first. When
             // the nearest target is window-blocked (or already has a
@@ -1154,14 +1196,26 @@ public class RuntimeEvents {
                         swinging = true; break;
                     }
                 if (swinging) continue;
-                if (targets == null) targets = findTargets(sp, d);
+                if (targets == null) {
+                    targets = findTargets(sp, d);
+                    // Empty-scan backoff: no targets -> rescan in 6
+                    // ticks instead of every 2 (entity scan + LOS is
+                    // the expensive part; a mob entering range is
+                    // engaged at most 0.3s later).
+                    if (targets.isEmpty())
+                        nextTargetScanTick.put(sp.getUUID(), time + 6);
+                }
                 if (targets.isEmpty()) break;
                 for (LivingEntity target : targets) {
                     if (!target.isAlive() || blockedTargets.contains(target.getId()))
                         continue;
                     // Starts the swing only; damage settles
                     // ATTACK_HIT_TICK ticks later in tickPendingHits.
-                    if (beginStrike(sp, d, sword, target, false)) dirty = true;
+                    // Swing start does not dirty: the strike packet
+                    // animates and the client sets the cooldown
+                    // locally; the hit landing syncs. Was a full
+                    // sync+save per swing start (0.12.1 perf).
+                    beginStrike(sp, d, sword, target, false);
                     blockedTargets.add(target.getId());
                     break;
                 }
@@ -1255,15 +1309,10 @@ public class RuntimeEvents {
         // window short).
         if (time % 5 == 0 && sweepVanillaInventory(sp)) dirty = true;
 
-        if (dirty) {
-            ServerActions.syncAndSave(sp);
-        } else if (time % 20 == 0) {
-            // Correction sync only while cooldowns are running; the
-            // client ticks them locally and idle players send nothing.
-            for (Piece p : d.pieces) {
-                if (p.inGrid && p.cooldown > 0) { ModNetwork.sync(sp); break; }
-            }
-        }
+        if (dirty) ServerActions.syncAndSave(sp);
+        // No periodic correction sync any more: cooldowns tick
+        // locally on the client, gear cuts ride the hit sync, and
+        // hourglass clears sync explicitly above (0.12.1 perf).
     }
 
     /** Real item stack for a tool piece (enchantments + remaining durability). */
@@ -1468,7 +1517,7 @@ public class RuntimeEvents {
         boolean hasSword = false;
         Piece best = null;
         int bestDamage = -1;
-        java.util.Map<Long, Piece> occ = null; // shared by all damage checks
+        Piece[] occ = null; // shared by all damage checks
         for (Piece sword : d.pieces) {
             if (!sword.inGrid || sword.kind != PieceKind.SWORD
                     || sword.mode == ToolMode.DISABLED) continue;
@@ -1478,7 +1527,7 @@ public class RuntimeEvents {
                 hasSword = true;
             if (!sword.broken() && sword.cooldown <= 0
                     && sword.mode == ToolMode.MANUAL) {
-                if (occ == null) occ = d.occupancyMap();
+                if (occ == null) occ = d.occupancyArray();
                 int dmg = d.swordDamage(sword, occ);
                 if (best == null || dmg > bestDamage) {
                     best = sword; bestDamage = dmg;
@@ -1492,7 +1541,9 @@ public class RuntimeEvents {
             // reach. The vanilla fist hit is cancelled either way.
             boolean started = beginStrike(sp, d, best, target, true);
             e.setCanceled(true);   // no extra vanilla fist damage
-            if (started) ServerActions.syncAndSave(sp);
+            // Swing start: strike packet + client-local cooldown, no
+            // full sync (same as auto, 0.12.1 round2); hit syncs.
+            if (started) PlayerData.saveDelayed(sp);
             return;
         }
         // Strict division: with a sword in the grid, bare-fist clicks do
@@ -1528,6 +1579,17 @@ public class RuntimeEvents {
         // The pet toggle is about other pets; never attack your own.
         if (e instanceof TamableAnimal t && sp.getUUID().equals(t.getOwnerUUID()))
             return false;
+        // Villagers / wandering traders are never auto targets: they
+        // fell into the neutral bucket (default ON) and the sword
+        // murdered villages (0.12.1, supplement classification fix).
+        if (e instanceof net.minecraft.world.entity.npc.AbstractVillager)
+            return false;
+        // Same supplement classification: trader llamas, allays and
+        // snow golems are companions, not neutral-toggle targets.
+        if (e instanceof net.minecraft.world.entity.animal.horse.TraderLlama
+                || e instanceof net.minecraft.world.entity.animal.allay.Allay
+                || e instanceof net.minecraft.world.entity.animal.SnowGolem)
+            return false;
         int cat = category(e, sp);
         return cat != 0 && (d.autoTargetMask & cat) != 0;
     }
@@ -1537,10 +1599,16 @@ public class RuntimeEvents {
      *  and line-of-sight is the expensive check). */
     private List<LivingEntity> findTargets(ServerPlayer sp, BackpackData d) {
         AABB box = sp.getBoundingBox().inflate(6.0, 6.0, 6.0);
+        // Predicate filters inside the section scan; distance squared
+        // computed once per candidate and reused by the sort
+        // (comparator used to recompute it O(n log n) times).
         List<LivingEntity> candidates = new ArrayList<>();
-        for (LivingEntity e : sp.level().getEntitiesOfClass(LivingEntity.class, box)) {
-            if (sp.distanceToSqr(e) > 36.0) continue; // 6-block reach cap
-            if (!autoTargetAllowed(sp, d, e)) continue;
+        java.util.Map<Integer, Double> dist = new java.util.HashMap<>();
+        for (LivingEntity e : sp.level().getEntitiesOfClass(
+                LivingEntity.class, box, e -> autoTargetAllowed(sp, d, e))) {
+            double ds = sp.distanceToSqr(e);
+            if (ds > 36.0) continue; // 6-block reach cap
+            dist.put(e.getId(), ds);
             candidates.add(e);
         }
         // Retaliate first (100条#49): mobs currently targeting the
@@ -1552,7 +1620,7 @@ public class RuntimeEvents {
                                 && m.getTarget() == sp ? 0
                         : e instanceof net.minecraft.world.entity.monster.Creeper
                                 ? 2 : 1)
-                .thenComparingDouble(sp::distanceToSqr));
+                .thenComparingDouble(e -> dist.getOrDefault(e.getId(), 36.0)));
         List<LivingEntity> visible = new ArrayList<>();
         // Cap line-of-sight raycasts: in a mob farm the 6-block box
         // can hold 100+ candidates, and when the nearest are all

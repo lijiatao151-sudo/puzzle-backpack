@@ -199,6 +199,15 @@ public final class Core {
      * Instant-break blocks (hardness &lt;= 0) take 1 tick. A non-positive
      * or NaN speed/multiplier is treated as 1.
      */
+    /** Base mining speed for a division tool on a block. Cobweb is
+     *  sword work (supplement mapping) and vanilla swords cut it at
+     *  speed 15 regardless of tier; the tier table made a wooden
+     *  sword slower than bare hands (0.12.1 round2). */
+    public static float baseMineSpeed(PieceKind kind, ToolTier tier, boolean cobweb) {
+        if (cobweb && kind == PieceKind.SWORD) return 15.0f;
+        return tier == null ? 1.0f : tier.mineSpeed;
+    }
+
     public static int miningTotalTicks(float hardness, float speed, float multiplier) {
         if (!(hardness > 0.0f)) return 1; // <= 0 or NaN: instant break
         double s = speed > 0.0f ? speed : 1.0;
@@ -581,23 +590,67 @@ public final class Core {
         return stage;
     }
 
-    /** Base (rotation 0) cell offsets of a puzzle shape; null = SINGLE. */
+    // 0.12.1 perf: shape/kind cell offsets are precomputed once for
+    // all 4 rotations and shared read-only. cells() used to allocate a
+    // fresh List + int[] per cell + two streams on EVERY call, and it
+    // sits under HUD rendering, occupancy, adjacency and canPlace --
+    // hundreds of small allocations per frame/tick. Callers must not
+    // mutate the returned arrays (verified: all call sites read-only).
+    private static List<int[]> cellsOf(int... xy) {
+        List<int[]> out = new ArrayList<>(xy.length / 2);
+        for (int i = 0; i < xy.length; i += 2) out.add(new int[]{xy[i], xy[i + 1]});
+        return java.util.Collections.unmodifiableList(out);
+    }
+    private static List<int[]> rotateOnce(List<int[]> base, int rotation) {
+        List<int[]> cells = new ArrayList<>(base.size());
+        int minX = Integer.MAX_VALUE, minY = Integer.MAX_VALUE;
+        for (int[] c : base) {
+            int x = c[0], y = c[1];
+            for (int i = 0; i < (rotation & 3); i++) { int t = x; x = -y; y = t; }
+            cells.add(new int[]{x, y});
+            if (x < minX) minX = x;
+            if (y < minY) minY = y;
+        }
+        if (cells.isEmpty()) return List.of();
+        for (int[] c : cells) { c[0] -= minX; c[1] -= minY; }
+        return java.util.Collections.unmodifiableList(cells);
+    }
+    private static List<List<int[]>> allRotations(List<int[]> base) {
+        List<List<int[]>> out = new ArrayList<>(4);
+        for (int r = 0; r < 4; r++) out.add(rotateOnce(base, r));
+        return java.util.Collections.unmodifiableList(out);
+    }
+    private static final java.util.EnumMap<PuzzleShape, List<List<int[]>>> SHAPE_CELLS =
+            new java.util.EnumMap<>(PuzzleShape.class);
+    private static final java.util.EnumMap<PieceKind, List<List<int[]>>> KIND_CELLS =
+            new java.util.EnumMap<>(PieceKind.class);
+    static {
+        SHAPE_CELLS.put(PuzzleShape.SINGLE, allRotations(cellsOf(0,0)));
+        SHAPE_CELLS.put(PuzzleShape.DOMINO, allRotations(cellsOf(0,0, 0,1)));
+        SHAPE_CELLS.put(PuzzleShape.L3, allRotations(cellsOf(0,0, 0,1, 1,1)));
+        SHAPE_CELLS.put(PuzzleShape.I3, allRotations(cellsOf(0,0, 0,1, 0,2)));
+        SHAPE_CELLS.put(PuzzleShape.T4, allRotations(cellsOf(0,0, 1,0, 2,0, 1,1)));
+        SHAPE_CELLS.put(PuzzleShape.O4, allRotations(cellsOf(0,0, 1,0, 0,1, 1,1)));
+        SHAPE_CELLS.put(PuzzleShape.L4, allRotations(cellsOf(0,0, 0,1, 0,2, 1,2)));
+        KIND_CELLS.put(PieceKind.SWORD, allRotations(cellsOf(0,0, 0,1)));
+        KIND_CELLS.put(PieceKind.AXE, allRotations(cellsOf(0,0, 0,1, 1,1)));
+        KIND_CELLS.put(PieceKind.PICKAXE, allRotations(cellsOf(0,0, 1,0, 2,0, 1,1)));
+        // Small T (3 cells) so starter tools stay within 12 cells.
+        KIND_CELLS.put(PieceKind.SHOVEL, allRotations(cellsOf(0,0, 1,0, 1,1)));
+    }
+    private static final List<int[]> SINGLE_CELL = SHAPE_CELLS.get(PuzzleShape.SINGLE).get(0);
+
+    /** Base (rotation 0) cell offsets of a puzzle shape; null = SINGLE.
+     *  Shared read-only list -- do not mutate. */
     public static List<int[]> shapeCells(PuzzleShape shape) {
         if (shape == null) shape = PuzzleShape.SINGLE; // corrupt piece: no crash
-        return switch (shape) {
-            case SINGLE -> List.of(new int[]{0,0});
-            case DOMINO -> List.of(new int[]{0,0}, new int[]{0,1});
-            case L3 -> List.of(new int[]{0,0}, new int[]{0,1}, new int[]{1,1});
-            case I3 -> List.of(new int[]{0,0}, new int[]{0,1}, new int[]{0,2});
-            case T4 -> List.of(new int[]{0,0}, new int[]{1,0}, new int[]{2,0}, new int[]{1,1});
-            case O4 -> List.of(new int[]{0,0}, new int[]{1,0}, new int[]{0,1}, new int[]{1,1});
-            case L4 -> List.of(new int[]{0,0}, new int[]{0,1}, new int[]{0,2}, new int[]{1,2});
-        };
+        return SHAPE_CELLS.get(shape).get(0);
     }
 
     /** Puzzle shape cells at a rotation, normalised to a (0,0) origin. */
     public static List<int[]> puzzleCells(PuzzleShape shape, int rotation) {
-        return rotateCells(shapeCells(shape), rotation);
+        if (shape == null) shape = PuzzleShape.SINGLE;
+        return SHAPE_CELLS.get(shape).get(rotation & 3);
     }
 
     /** Default shape for a bare puzzle size (legacy size-only pieces). */
@@ -614,36 +667,21 @@ public final class Core {
      * entry point kept for compatibility: PUZZLE resolves by size via
      * {@link #defaultShapeForSize(int)} (1/2 exactly as before); real
      * puzzle pieces should use {@link Piece#cellsAt(int)} so their
-     * actual shape is honoured.
+     * actual shape is honoured. Shared read-only -- do not mutate.
      */
     public static List<int[]> baseCells(PieceKind kind, int puzzleSize) {
         if (kind == null) return List.of(); // corrupt piece: no shape, no crash
-        return switch (kind) {
-            case SWORD -> List.of(new int[]{0,0}, new int[]{0,1});
-            case AXE -> List.of(new int[]{0,0}, new int[]{0,1}, new int[]{1,1});
-            case PICKAXE -> List.of(new int[]{0,0}, new int[]{1,0}, new int[]{2,0}, new int[]{1,1});
-            // Small T (3 cells) so starter tools stay within 12 cells.
-            case SHOVEL -> List.of(new int[]{0,0}, new int[]{1,0}, new int[]{1,1});
-            case PUZZLE -> shapeCells(defaultShapeForSize(puzzleSize));
-            default -> List.of(new int[]{0,0});
-        };
+        if (kind == PieceKind.PUZZLE) return shapeCells(defaultShapeForSize(puzzleSize));
+        List<List<int[]>> byRot = KIND_CELLS.get(kind);
+        return byRot != null ? byRot.get(0) : SINGLE_CELL;
     }
 
     public static List<int[]> rotatedCells(PieceKind kind, int puzzleSize, int rotation) {
-        return rotateCells(baseCells(kind, puzzleSize), rotation);
-    }
-
-    private static List<int[]> rotateCells(List<int[]> base, int rotation) {
-        List<int[]> cells = new ArrayList<>();
-        for (int[] c : base) {
-            int x = c[0], y = c[1];
-            for (int i = 0; i < (rotation & 3); i++) { int t = x; x = -y; y = t; }
-            cells.add(new int[]{x, y});
-        }
-        int minX = cells.stream().mapToInt(c -> c[0]).min().orElse(0);
-        int minY = cells.stream().mapToInt(c -> c[1]).min().orElse(0);
-        for (int[] c : cells) { c[0] -= minX; c[1] -= minY; }
-        return cells;
+        if (kind == null) return List.of();
+        if (kind == PieceKind.PUZZLE)
+            return puzzleCells(defaultShapeForSize(puzzleSize), rotation);
+        List<List<int[]>> byRot = KIND_CELLS.get(kind);
+        return byRot != null ? byRot.get(rotation & 3) : SINGLE_CELL;
     }
 
     /**
@@ -754,7 +792,16 @@ public final class Core {
             if (kind == PieceKind.PUZZLE) return puzzleCells(effectivePuzzleShape(), rot);
             return rotatedCells(kind, puzzleSize, rot);
         }
-        public int cellCount() { return cells().size(); }
+        public int cellCount() {
+            // Table lookup, no cells() walk (0.12.1 perf).
+            if (kind == PieceKind.PUZZLE) return effectivePuzzleShape().cellCount;
+            return switch (kind == null ? PieceKind.MATERIAL : kind) {
+                case SWORD -> 2;
+                case AXE, SHOVEL -> 3;
+                case PICKAXE -> 4;
+                default -> 1;
+            };
+        }
         public Piece copy() {
             syncPuzzleShape();
             Piece p = new Piece(); p.id = id; p.kind = kind; p.tier = tier; p.material = material;
@@ -1082,23 +1129,19 @@ public final class Core {
             return n;
         }
 
-        private Set<Long> occupiedExcept(int excludeId) {
-            Set<Long> set = new HashSet<>();
-            for (Piece p : pieces) {
-                if (!p.inGrid || p.id == excludeId) continue;
-                for (int[] c : p.cells()) set.add(key(p.x + c[0], p.y + c[1]));
-            }
-            return set;
-        }
         private static long key(int x, int y) { return ((long) x << 32) | (y & 0xffffffffL); }
 
         public boolean canPlace(Piece piece, int x, int y, int rotation) {
             if (piece == null || piece.kind == PieceKind.PUZZLE) return false; // puzzle pieces unlock, not occupy
-            Set<Long> occ = occupiedExcept(piece.id);
+            // Array occupancy (0.12.1 round2): drag preview calls this
+            // every frame and DataNbt.read per piece per sync; the old
+            // HashSet<Long> rebuilt the whole board each call.
+            Piece[] occ = occupancyArray();
             for (int[] c : piece.cellsAt(rotation)) {
                 int cx = x + c[0], cy = y + c[1];
                 if (!isUnlocked(cx, cy)) return false;
-                if (occ.contains(key(cx, cy))) return false;
+                Piece at = occ[cy * GRID_W + cx];
+                if (at != null && at.id != piece.id) return false;
             }
             return true;
         }
@@ -1139,12 +1182,13 @@ public final class Core {
         /** A tray puzzle piece may only land on locked cells. */
         public boolean canPlacePuzzle(Piece piece, int x, int y, int rotation) {
             if (piece == null || piece.kind != PieceKind.PUZZLE || piece.inGrid) return false;
-            Set<Long> occ = occupiedExcept(piece.id);
+            Piece[] occ = occupancyArray();
             for (int[] c : piece.cellsAt(rotation)) {
                 int cx = x + c[0], cy = y + c[1];
                 if (cx < 0 || cy < 0 || cx >= GRID_W || cy >= GRID_H) return false;
                 if (isUnlocked(cx, cy)) return false;      // must unlock new cells
-                if (occ.contains(key(cx, cy))) return false;
+                Piece at = occ[cy * GRID_W + cx];
+                if (at != null && at.id != piece.id) return false;
             }
             return true;
         }
@@ -1800,41 +1844,49 @@ public final class Core {
         public List<Piece> bestTools(PieceKind kind, int neededTier,
                 boolean autoOnly, boolean readyOnly,
                 java.util.function.ToDoubleFunction<Piece> score) {
-            List<Piece> cand = new ArrayList<>();
+            // Single pass, no intermediate lists/streams (0.12.1 perf:
+            // runs on every break-speed check, both sides, while
+            // mining). Semantics unchanged: harvest-capable group
+            // first (else highest-harvest group), then best score,
+            // then best tier ordinal, ties by id. Score is computed
+            // exactly once per candidate that survives the harvest
+            // filter -- the MC-layer score reads enchantments.
+            // First find the harvest bar: neededTier if anyone meets
+            // it, else the best harvest level present.
+            int bestHarvest = -1;
+            boolean anyCapable = false;
             for (Piece p : pieces) {
                 if (!p.inGrid || p.kind != kind || p.broken()
                         || p.mode == ToolMode.DISABLED || p.tier == null) continue;
                 if (autoOnly && p.mode != ToolMode.AUTO) continue;
                 if (readyOnly && p.cooldown > 0) continue;
-                cand.add(p);
+                int h = p.tier.harvestLevel();
+                if (h > bestHarvest) bestHarvest = h;
+                if (h >= neededTier) anyCapable = true;
             }
-            if (cand.isEmpty()) return cand;
-            List<Piece> capable = new ArrayList<>();
-            for (Piece p : cand) if (p.tier.harvestLevel() >= neededTier) capable.add(p);
-            if (!capable.isEmpty()) cand = capable;
-            else {
-                int bestHarvest = cand.stream().mapToInt(p -> p.tier.harvestLevel()).max().orElse(0);
-                cand.removeIf(p -> p.tier.harvestLevel() < bestHarvest);
-            }
-            // Score each candidate exactly once: the MC-layer score
-            // reads enchantments out of the stored item NBT, and this
-            // runs on every break-speed check while mining -- the old
-            // stream+removeIf scored every candidate twice
-            // (自迭代第9批).
-            double[] scores = new double[cand.size()];
+            List<Piece> out = new ArrayList<>();
+            if (bestHarvest < 0) return out;
+            int harvestBar = anyCapable ? neededTier : bestHarvest;
             double bestScore = Double.NEGATIVE_INFINITY;
-            for (int i = 0; i < cand.size(); i++) {
-                scores[i] = score.applyAsDouble(cand.get(i));
-                if (scores[i] > bestScore) bestScore = scores[i];
+            int bestOrdinal = -1;
+            for (Piece p : pieces) {
+                if (!p.inGrid || p.kind != kind || p.broken()
+                        || p.mode == ToolMode.DISABLED || p.tier == null) continue;
+                if (autoOnly && p.mode != ToolMode.AUTO) continue;
+                if (readyOnly && p.cooldown > 0) continue;
+                if (p.tier.harvestLevel() < harvestBar) continue;
+                double sc = score.applyAsDouble(p);
+                int ord = p.tier.ordinal();
+                if (sc > bestScore + 1e-9
+                        || (Math.abs(sc - bestScore) <= 1e-9 && ord > bestOrdinal)) {
+                    bestScore = sc; bestOrdinal = ord;
+                    out.clear(); out.add(p);
+                } else if (Math.abs(sc - bestScore) <= 1e-9 && ord == bestOrdinal) {
+                    out.add(p);
+                }
             }
-            List<Piece> top = new ArrayList<>();
-            for (int i = 0; i < cand.size(); i++)
-                if (scores[i] >= bestScore - 1e-9) top.add(cand.get(i));
-            cand = top;
-            int bestOrdinal = cand.stream().mapToInt(p -> p.tier.ordinal()).max().orElse(0);
-            cand.removeIf(p -> p.tier.ordinal() < bestOrdinal);
-            cand.sort(Comparator.comparingInt(p -> p.id));
-            return cand;
+            out.sort(Comparator.comparingInt(p -> p.id));
+            return out;
         }
 
         /** Single best mining tool, or null (see bestTools). */
@@ -1851,6 +1903,15 @@ public final class Core {
          * sword consume the window ahead of a stronger ready one
          * (manual attacks already pick best damage).
          */
+        /** Cheap readiness probe so the server can search for targets
+         *  before paying the sort (0.12.1 round2). */
+        public boolean hasReadyAutoSword() {
+            for (Piece p : pieces)
+                if (p.inGrid && p.kind == PieceKind.SWORD && !p.broken()
+                        && p.cooldown <= 0 && p.mode == ToolMode.AUTO) return true;
+            return false;
+        }
+
         public List<Piece> readyAutoSwords() {
             List<Piece> out = new ArrayList<>();
             for (Piece p : pieces)
@@ -1860,63 +1921,121 @@ public final class Core {
             // (the common idle case) the occupancy map was built and
             // thrown away every call (自迭代第9批).
             if (out.isEmpty()) return out;
-            Map<Long, Piece> occ = occupancyMap();
-            // Precompute damage/cooldown once per sword: a comparator
-            // recomputes them on every comparison (materialsFor
-            // allocates lists/sets per call), O(n log n) times
-            // (自迭代第9批).
-            Map<Integer, Integer> damage = new HashMap<>();
-            Map<Integer, Integer> cooldown = new HashMap<>();
-            for (Piece p : out) {
-                damage.put(p.id, swordDamage(p, occ));
-                cooldown.put(p.id, effectiveCooldown(p, occ));
+            Piece[] occ = occupancyArray();
+            // Precompute damage/cooldown once per sword into parallel
+            // arrays and sort indices: no HashMap boxing, no comparator
+            // recomputation (0.12.1 perf; runs every 2 ticks).
+            int n = out.size();
+            int[] damage = new int[n];
+            int[] cooldown = new int[n];
+            Integer[] order = new Integer[n];
+            for (int i = 0; i < n; i++) {
+                damage[i] = swordDamage(out.get(i), occ);
+                cooldown[i] = effectiveCooldown(out.get(i), occ);
+                order[i] = i;
             }
-            out.sort(Comparator
-                    .comparingInt((Piece p) -> damage.get(p.id)).reversed()
-                    .thenComparingInt(p -> cooldown.get(p.id))
-                    .thenComparingInt(p -> p.id));
-            return out;
+            java.util.Arrays.sort(order, (a, b) -> {
+                if (damage[a] != damage[b]) return Integer.compare(damage[b], damage[a]);
+                if (cooldown[a] != cooldown[b]) return Integer.compare(cooldown[a], cooldown[b]);
+                return Integer.compare(out.get(a).id, out.get(b).id);
+            });
+            List<Piece> sorted = new ArrayList<>(n);
+            for (int i : order) sorted.add(out.get(i));
+            return sorted;
         }
 
         // ---------- Adjacency bonuses ----------
-        /** Occupancy map built once per adjacency query instead of rescanning. */
-        public Map<Long, Piece> occupancyMap() {
-            Map<Long, Piece> map = new HashMap<>();
+        /**
+         * Occupancy as a flat Piece[54] (index y*9+x), built once per
+         * adjacency query. 0.12.1 perf: replaces HashMap<Long,Piece>
+         * (a boxed Long + hash per cell) on every hot path -- HUD
+         * frame, auto-sword scan, sync rebuild, tool trigger.
+         * Out-of-board cells (corrupt saves) are skipped: they cannot
+         * grant adjacency bonuses from outside the board.
+         */
+        public Piece[] occupancyArray() {
+            Piece[] occ = new Piece[GRID_CELLS];
             for (Piece p : pieces) {
                 if (!p.inGrid) continue;
-                for (int[] c : p.cells()) map.put(key(p.x + c[0], p.y + c[1]), p);
+                for (int[] c : p.cells()) {
+                    int cx = p.x + c[0], cy = p.y + c[1];
+                    if (cx >= 0 && cy >= 0 && cx < GRID_W && cy < GRID_H)
+                        occ[cy * GRID_W + cx] = p;
+                }
             }
+            return occ;
+        }
+        private static Piece occAt(Piece[] occ, int x, int y) {
+            return (x >= 0 && y >= 0 && x < GRID_W && y < GRID_H)
+                    ? occ[y * GRID_W + x] : null;
+        }
+        /** Legacy map view (tests/compat); hot paths use occupancyArray. */
+        public Map<Long, Piece> occupancyMap() {
+            Piece[] occ = occupancyArray();
+            Map<Long, Piece> map = new HashMap<>();
+            for (int y = 0; y < GRID_H; y++)
+                for (int x = 0; x < GRID_W; x++) {
+                    Piece p = occ[y * GRID_W + x];
+                    if (p != null) map.put(key(x, y), p);
+                }
             return map;
+        }
+        private Piece[] toArray(Map<Long, Piece> occ) {
+            if (occ == null) return occupancyArray();
+            Piece[] arr = new Piece[GRID_CELLS];
+            for (var e : occ.entrySet()) {
+                int x = (int) (e.getKey() >> 32), y = (int) (long) e.getKey();
+                if (x >= 0 && y >= 0 && x < GRID_W && y < GRID_H)
+                    arr[y * GRID_W + x] = e.getValue();
+            }
+            return arr;
         }
 
         /** Materials whose bonus applies to this tool, incl. mirror copies. */
         public List<Material> materialsFor(Piece tool) {
-            return materialsFor(tool, occupancyMap());
+            return materialsFor(tool, occupancyArray());
         }
         public List<Material> materialsFor(Piece tool, Map<Long, Piece> occ) {
-            List<Material> out = new ArrayList<>();
+            return materialsFor(tool, toArray(occ));
+        }
+        public List<Material> materialsFor(Piece tool, Piece[] occ) {
+            List<Material> out = new ArrayList<>(4);
             if (tool == null || !tool.inGrid) return out;
-            if (occ == null) occ = occupancyMap();
-            Set<Integer> seenDirect = new HashSet<>();
-            Set<Integer> seenMirror = new HashSet<>();
-            Set<Material> seenKinds = new HashSet<>();
+            if (occ == null) occ = occupancyArray();
+            // Dedupe without HashSets (0.12.1 perf): a tool touches at
+            // most 8 side cells, so linear scans of tiny int arrays win.
+            int[] seenDirect = new int[8]; int nDirect = 0;
+            int[] seenMirror = new int[8]; int nMirror = 0;
+            // Direct kinds dedupe among themselves only: a mirror copy
+            // of the same kind still stacks on top (video + tests).
+            Material[] directKinds = new Material[4]; int nKinds = 0;
             for (int[] c : tool.cells()) {
                 int cx = tool.x + c[0], cy = tool.y + c[1];
-                for (int dir : new int[]{-1, 1}) {   // left/right only
-                    Piece n = occ.get(key(cx + dir, cy));
+                for (int dir = -1; dir <= 1; dir += 2) {   // left/right only
+                    Piece n = occAt(occ, cx + dir, cy);
                     if (n == null) continue;
                     if (n.kind == PieceKind.MATERIAL) {
                         // A multi-cell tool touching one material twice
-                        // still only gains its bonus once. An empty
-                        // (count <= 0, corrupt) stack grants nothing.
-                        if (n.count > 0 && seenDirect.add(n.id)
-                                && seenKinds.add(n.material))
-                            out.add(n.material);
-                    } else if (dir < 0 && n.kind == PieceKind.MIRROR && seenMirror.add(n.id)) {
+                        // still only gains its bonus once; same material
+                        // kind from two pieces also counts once. An
+                        // empty (count <= 0, corrupt) stack grants nothing.
+                        if (n.count <= 0) continue;
+                        boolean dup = false;
+                        for (int i = 0; i < nDirect; i++) if (seenDirect[i] == n.id) dup = true;
+                        for (int i = 0; i < nKinds; i++) if (directKinds[i] == n.material) dup = true;
+                        if (dup) continue;
+                        if (nDirect < seenDirect.length) seenDirect[nDirect++] = n.id;
+                        if (nKinds < directKinds.length) directKinds[nKinds++] = n.material;
+                        out.add(n.material);
+                    } else if (dir < 0 && n.kind == PieceKind.MIRROR) {
                         // Card text: copy the LEFT material gain. Only
                         // material - mirror - tool (left to right) counts;
                         // the copy stacks with direct gains and other mirrors.
-                        Piece far = occ.get(key(cx - 2, cy));
+                        boolean dup = false;
+                        for (int i = 0; i < nMirror; i++) if (seenMirror[i] == n.id) dup = true;
+                        if (dup) continue;
+                        if (nMirror < seenMirror.length) seenMirror[nMirror++] = n.id;
+                        Piece far = occAt(occ, cx - 2, cy);
                         if (far != null && far.kind == PieceKind.MATERIAL
                                 && far.count > 0)
                             out.add(far.material);
@@ -1928,54 +2047,47 @@ public final class Core {
 
         /** All tools touching any cell of this piece (4-direction, one scan). */
         public List<Piece> neighbouringTools(Piece piece) {
-            return neighbouringTools(piece, occupancyMap());
+            return neighbouringTools(piece, occupancyArray());
         }
         public List<Piece> neighbouringTools(Piece piece, Map<Long, Piece> occ) {
-            List<Piece> out = new ArrayList<>();
-            if (piece == null || !piece.inGrid) return out;
-            if (occ == null) occ = occupancyMap();
-            Set<Integer> seen = new HashSet<>();
-            int[][] dirs = {{-1,0},{1,0},{0,-1},{0,1}};
-            for (int[] c : piece.cells()) {
-                int cx = piece.x + c[0], cy = piece.y + c[1];
-                for (int[] dir : dirs) {
-                    Piece n = occ.get(key(cx + dir[0], cy + dir[1]));
-                    if (n != null && n.id != piece.id && n.isTool() && seen.add(n.id))
-                        out.add(n);
-                }
-            }
-            return out;
+            return neighbouringTools(piece, toArray(occ));
+        }
+        public List<Piece> neighbouringTools(Piece piece, Piece[] occ) {
+            return scanNeighbours(piece, occ, true, p -> p.isTool());
         }
 
         /** Gears touching a piece on its left/right only (video). */
-        public List<Piece> sideGears(Piece piece) { return sideGears(piece, occupancyMap()); }
+        public List<Piece> sideGears(Piece piece) { return sideGears(piece, occupancyArray()); }
         public List<Piece> sideGears(Piece piece, Map<Long, Piece> occ) {
-            List<Piece> out = new ArrayList<>();
-            if (piece == null || !piece.inGrid) return out;
-            if (occ == null) occ = occupancyMap();
-            Set<Integer> seen = new HashSet<>();
-            for (int[] c : piece.cells()) {
-                int cx = piece.x + c[0], cy = piece.y + c[1];
-                for (int dir : new int[]{-1, 1}) {
-                    Piece n = occ.get(key(cx + dir, cy));
-                    if (n != null && n.kind == PieceKind.GEAR && seen.add(n.id)) out.add(n);
-                }
-            }
-            return out;
+            return sideGears(piece, toArray(occ));
+        }
+        public List<Piece> sideGears(Piece piece, Piece[] occ) {
+            return scanNeighbours(piece, occ, false, p -> p.kind == PieceKind.GEAR);
         }
         /** Tools touching a piece on its left/right only. */
-        public List<Piece> sideTools(Piece piece) { return sideTools(piece, occupancyMap()); }
+        public List<Piece> sideTools(Piece piece) { return sideTools(piece, occupancyArray()); }
         public List<Piece> sideTools(Piece piece, Map<Long, Piece> occ) {
-            List<Piece> out = new ArrayList<>();
+            return sideTools(piece, toArray(occ));
+        }
+        public List<Piece> sideTools(Piece piece, Piece[] occ) {
+            return scanNeighbours(piece, occ, false, p -> p.isTool());
+        }
+        private List<Piece> scanNeighbours(Piece piece, Piece[] occ,
+                boolean fourDir, java.util.function.Predicate<Piece> accept) {
+            List<Piece> out = new ArrayList<>(4);
             if (piece == null || !piece.inGrid) return out;
-            if (occ == null) occ = occupancyMap();
-            Set<Integer> seen = new HashSet<>();
+            if (occ == null) occ = occupancyArray();
             for (int[] c : piece.cells()) {
                 int cx = piece.x + c[0], cy = piece.y + c[1];
-                for (int dir : new int[]{-1, 1}) {
-                    Piece n = occ.get(key(cx + dir, cy));
-                    if (n != null && n.id != piece.id && n.isTool() && seen.add(n.id))
-                        out.add(n);
+                // left/right always; up/down only for 4-direction scans.
+                for (int d = 0; d < (fourDir ? 4 : 2); d++) {
+                    int nx = cx + (d == 0 ? -1 : d == 1 ? 1 : 0);
+                    int ny = cy + (d == 2 ? -1 : d == 3 ? 1 : 0);
+                    Piece n = occAt(occ, nx, ny);
+                    if (n == null || n.id == piece.id || !accept.test(n)) continue;
+                    boolean dup = false;
+                    for (Piece q : out) if (q.id == n.id) { dup = true; break; }
+                    if (!dup) out.add(n);
                 }
             }
             return out;
@@ -1985,9 +2097,12 @@ public final class Core {
         }
 
         public int cooldownReductionPercent(Piece tool) {
-            return cooldownReductionPercent(tool, occupancyMap());
+            return cooldownReductionPercent(tool, occupancyArray());
         }
         public int cooldownReductionPercent(Piece tool, Map<Long, Piece> occ) {
+            return cooldownReductionPercent(tool, toArray(occ));
+        }
+        public int cooldownReductionPercent(Piece tool, Piece[] occ) {
             int pct = 0;
             for (Material m : materialsFor(tool, occ)) {
                 if (m == Material.COAL) pct += 20;       // supplement values
@@ -1997,9 +2112,12 @@ public final class Core {
         }
 
         public int effectiveCooldown(Piece tool) {
-            return effectiveCooldown(tool, occupancyMap());
+            return effectiveCooldown(tool, occupancyArray());
         }
         public int effectiveCooldown(Piece tool, Map<Long, Piece> occ) {
+            return effectiveCooldown(tool, toArray(occ));
+        }
+        public int effectiveCooldown(Piece tool, Piece[] occ) {
             if (tool == null || tool.tier == null) return 20;
             double cd = tool.tier.baseCooldown(tool.kind);
             cd *= (100 - cooldownReductionPercent(tool, occ)) / 100.0;
@@ -2014,8 +2132,11 @@ public final class Core {
             return Math.max(4, (int) Math.round(cd));
         }
 
-        public int swordDamage(Piece sword) { return swordDamage(sword, occupancyMap()); }
+        public int swordDamage(Piece sword) { return swordDamage(sword, occupancyArray()); }
         public int swordDamage(Piece sword, Map<Long, Piece> occ) {
+            return swordDamage(sword, toArray(occ));
+        }
+        public int swordDamage(Piece sword, Piece[] occ) {
             if (sword == null || sword.tier == null) return 0;
             long dmg = (long) sword.tier.swordDamage
                     + Math.max(0, Math.min(100000, bladeBonus));
@@ -2045,32 +2166,56 @@ public final class Core {
             if (tool == null || !tool.isTool() || !tool.inGrid
                     || tool.mode == ToolMode.DISABLED
                     || tool.broken()) return;
-            Map<Long, Piece> occ = occupancyMap(); // one map for the whole trigger
+            Piece[] occ = occupancyArray(); // one scan for the whole trigger
             tool.cooldown = effectiveCooldown(tool, occ);
-            Set<Integer> cut = new HashSet<>();
+            // Deduped: two gears touching the same other tool still
+            // cut it only once per trigger (pre-0.12.1 semantics).
+            int[] cutIds = new int[16]; int nCut = 0;
             for (Piece gear : sideGears(tool, occ))
-                for (Piece other : sideTools(gear, occ)) cut.add(other.id);
-            for (Piece p : pieces)
-                if (p.id != tool.id && cut.contains(p.id)
-                        && p.mode != ToolMode.DISABLED && !p.broken())
-                    p.cooldown = Math.max(0, p.cooldown - 40);
+                for (Piece other : sideTools(gear, occ)) {
+                    if (other.id == tool.id
+                            || other.mode == ToolMode.DISABLED || other.broken())
+                        continue;
+                    boolean dup = false;
+                    for (int i = 0; i < nCut; i++) if (cutIds[i] == other.id) dup = true;
+                    if (dup) continue;
+                    if (nCut == cutIds.length)
+                        cutIds = java.util.Arrays.copyOf(cutIds, nCut * 2);
+                    cutIds[nCut++] = other.id;
+                    other.cooldown = Math.max(0, other.cooldown - 40);
+                }
         }
 
-        public void tickCooldowns() {
+        /**
+         * Advance cooldowns one tick.
+         * @return true when an hourglass actually cleared a running
+         *         cooldown -- the server syncs then, instead of the
+         *         old once-a-second correction sync while anything
+         *         was cooling (0.12.1 perf). Client mirror ignores it:
+         *         its own hourglass phase may differ, the sync that
+         *         follows the server's clear overwrites it.
+         */
+        public boolean tickCooldowns() {
             tickCounter++;
             for (Piece p : pieces) if (p.cooldown > 0) p.cooldown--;
+            boolean cleared = false;
             // Hourglass: every 10s refresh cooldowns of neighbouring tools.
             if (tickCounter % HOURGLASS_PERIOD_TICKS == 0) {
-                Map<Long, Piece> occ = null; // shared by all hourglasses
+                Piece[] occ = null; // shared by all hourglasses
                 for (Piece h : pieces) {
                     if (h.kind != PieceKind.HOURGLASS || !h.inGrid) continue;
-                    if (occ == null) occ = occupancyMap();
+                    if (occ == null) occ = occupancyArray();
                     // Disabled / broken tools are out of the loop: the
                     // hourglass must not refresh (or revive) them.
                     for (Piece p : neighbouringTools(h, occ))
-                        if (p.mode != ToolMode.DISABLED && !p.broken()) p.cooldown = 0;
+                        if (p.mode != ToolMode.DISABLED && !p.broken()
+                                && p.cooldown > 0) {
+                            p.cooldown = 0;
+                            cleared = true;
+                        }
                 }
             }
+            return cleared;
         }
 
         /** Durability use with FRUGAL card; rng in [0,100). @return true if consumed */

@@ -16,6 +16,13 @@ import java.util.concurrent.ConcurrentHashMap;
 public final class PlayerData {
     public static final String KEY = "PuzzleBackpack";
     private static final Map<UUID, BackpackData> CACHE = new ConcurrentHashMap<>();
+    /** Debounced saves (0.12.1 perf): uuid -> game tick to flush at.
+     *  syncAndSave used to rewrite the whole NBT compound on every
+     *  swing hit / pickup / XP orb tick; now writes coalesce over a
+     *  2-second window. Logout / death clone / server stop still save
+     *  immediately via save(), which clears the pending entry. */
+    private static final Map<UUID, Long> PENDING_SAVE = new ConcurrentHashMap<>();
+    public static final long SAVE_DEBOUNCE_TICKS = 40;
 
     private PlayerData() {}
 
@@ -68,7 +75,20 @@ public final class PlayerData {
         });
     }
 
+    /** Schedule a coalesced save; first dirty tick wins the deadline
+     *  so continuous activity cannot postpone the flush forever. */
+    public static void saveDelayed(ServerPlayer player) {
+        PENDING_SAVE.putIfAbsent(player.getUUID(),
+                player.level().getGameTime() + SAVE_DEBOUNCE_TICKS);
+    }
+    /** Called from the player tick; flushes when the deadline passes. */
+    public static void tickDelayedSave(ServerPlayer player) {
+        Long due = PENDING_SAVE.get(player.getUUID());
+        if (due != null && player.level().getGameTime() >= due) save(player);
+    }
+
     public static void save(ServerPlayer player, BackpackData d) {
+        PENDING_SAVE.remove(player.getUUID());
         CompoundTag root = player.getPersistentData();
         CompoundTag persisted = root.getCompound(Player.PERSISTED_NBT_TAG);
         // Pre-migration backup (100条#9): overwriting an older-format
@@ -91,6 +111,7 @@ public final class PlayerData {
     /** Command support: drop cache + persisted data (reset/cleanup). */
     public static void clear(ServerPlayer player, boolean keepBackup) {
         CACHE.remove(player.getUUID());
+        PENDING_SAVE.remove(player.getUUID());
         CompoundTag root = player.getPersistentData();
         CompoundTag persisted = root.getCompound(Player.PERSISTED_NBT_TAG);
         persisted.remove(KEY);

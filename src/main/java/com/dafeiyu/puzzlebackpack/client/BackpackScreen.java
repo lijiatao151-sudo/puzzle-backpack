@@ -50,6 +50,30 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
     /** Last layout-space mouse pos, for Q-drop hover targeting. */
     private double lastMouseX = -1, lastMouseY = -1;
 
+    // 0.12.1 round2: pouch/building render stacks cached per sync
+    // (ClientData identity). Rebuilding 9 stacks with NBT copies
+    // every frame was the open-screen frame cost. Read-only render.
+    private BackpackData stackCacheSource;
+    private final ItemStack[] pouchStacks = new ItemStack[Core.POUCH_SLOTS];
+    private ItemStack buildingStack = ItemStack.EMPTY;
+    private ItemStack pouchStackCached(BackpackData d, int i) {
+        refreshStackCache(d);
+        return pouchStacks[i];
+    }
+    private ItemStack buildingStackCached(BackpackData d) {
+        refreshStackCache(d);
+        return buildingStack;
+    }
+    private void refreshStackCache(BackpackData d) {
+        if (stackCacheSource == d) return;
+        stackCacheSource = d;
+        for (int i = 0; i < Core.POUCH_SLOTS; i++)
+            pouchStacks[i] = d.pouch[i].empty() ? ItemStack.EMPTY : pouchStack(d.pouch[i]);
+        buildingStack = d.buildingCount > 0
+                ? PieceItems.stackOf(d.buildingItemId, d.buildingCount, d.buildingTag)
+                : ItemStack.EMPTY;
+    }
+
     /** Pouch stack as it should render: remaining durability lives on
      *  the slot, not in the tag, so a plain stack showed every pouch
      *  tool/armour as brand new (no wear bar, no tooltip line). */
@@ -59,6 +83,12 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
             stack.setDamageValue(Core.displayDamage(
                     stack.getMaxDamage(), s.durability));
         return stack;
+    }
+
+    /** Seconds with one decimal, no String.format (per-frame tooltip). */
+    private static String tenths(int ticks) {
+        int t = (ticks * 10 + 10) / 20;
+        return (t / 10) + "." + (t % 10);
     }
 
     private Piece heldPiece() {
@@ -287,7 +317,7 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
         // Icon at the occupied-cell centroid (bbox centre floats
         // over the empty corner of L/T shapes).
         double[] anchor = UiLayout.iconAnchor(cells);
-        g.renderItem(PieceItems.iconStack(p),
+        g.renderItem(PieceItems.iconStackShared(p),
                 gx + (int) Math.round((px + anchor[0]) * UiLayout.CELL) - 8,
                 gy + (int) Math.round((py + anchor[1]) * UiLayout.CELL) - 8);
         if (p.broken()) {
@@ -362,7 +392,7 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
             drawSlot(g, sx - 1, sy - 1);
             PouchSlot s = d.pouch[i];
             if (!s.empty()) {
-                ItemStack stack = pouchStack(s);
+                ItemStack stack = pouchStackCached(d, i);
                 g.renderItem(stack, sx, sy);
                 g.renderItemDecorations(font, stack, sx, sy);
             }
@@ -374,7 +404,7 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
         int bx = x + UiLayout.BUILDING_X, by = y + UiLayout.BUILDING_Y;
         drawSlot(g, bx - 1, by - 1);
         if (d.buildingCount > 0) {
-            ItemStack stack = PieceItems.stackOf(d.buildingItemId, d.buildingCount, d.buildingTag);
+            ItemStack stack = buildingStackCached(d);
             g.renderItem(stack, bx, by);
             g.renderItemDecorations(font, stack, bx, by);
         }
@@ -667,7 +697,7 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
 
     private List<Component> tooltipFor(Piece p) {
         List<Component> lines = new ArrayList<>();
-        lines.add(PieceItems.iconStack(p).getHoverName());
+        lines.add(PieceItems.iconStackShared(p).getHoverName());
         switch (p.kind) {
             case MATERIAL -> {
                 lines.add(Component.translatable("tooltip.puzzlebackpack.material."
@@ -680,7 +710,7 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
                         + p.mode.name().toLowerCase()));
                 lines.add(Component.literal(p.durability + " / " + p.maxDurability));
                 lines.add(Component.translatable("tooltip.puzzlebackpack.cooldown",
-                        String.format(java.util.Locale.ROOT, "%.1f", data().effectiveCooldown(p) / 20.0f)));
+                        tenths(data().effectiveCooldown(p))));
             }
             case GEAR -> lines.add(Component.translatable("tooltip.puzzlebackpack.gear"));
             case HOURGLASS -> lines.add(Component.translatable("tooltip.puzzlebackpack.hourglass"));
@@ -703,7 +733,7 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
                 lines.add(Component.translatable("tooltip.puzzlebackpack.food"));
                 // Exact values, live item properties first (the same
                 // values auto-eat will actually apply, 自迭代第6批).
-                var food = PieceItems.iconStack(p).getFoodProperties(
+                var food = PieceItems.iconStackShared(p).getFoodProperties(
                         net.minecraft.client.Minecraft.getInstance().player);
                 int nutrition = Core.autoEatNutrition(p.nutrition,
                         food == null ? 0 : food.getNutrition(), food != null);

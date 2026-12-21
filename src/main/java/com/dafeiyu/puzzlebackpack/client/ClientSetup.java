@@ -38,7 +38,7 @@ import java.util.List;
  * intercepted), G opens upgrade choices, B toggles building placement,
  * F swaps offhand with the pouch (vanilla main/offhand swap is pre-empted
  * because there is no usable hotbar). The vanilla hotbar is hidden while
- * health/hunger/experience stay. HUD: puzzle XP bar plus a dark
+ * health/hunger stay, vanilla XP bar hidden. HUD: puzzle XP bar plus a dark
  * bottom-right panel (loop speed, per-tool mode/cooldown/durability,
  * puzzle count, pending rewards). AUTO tools orbit the player as
  * rendered item models and lunge at targets (see OrbitClient).
@@ -56,6 +56,43 @@ public final class ClientSetup {
     public static final KeyMapping KEY_ROTATE = new KeyMapping(
             "key.puzzlebackpack.rotate", InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_R,
             "key.categories.puzzlebackpack");
+
+    // 0.12.1 perf: HUD row cache keyed by ClientData identity. A sync
+    // replaces the whole BackpackData object, so identity change is
+    // exactly "state changed"; between syncs only cooldown numbers
+    // tick locally, which the draw loop reads live off the pieces.
+    // Icon stacks / effective cooldowns / tray count / tool list used
+    // to be rebuilt every frame (iconStack = registry parse + NBT copy
+    // per tool per frame).
+    private static BackpackData hudCacheSource;
+    private static List<Piece> hudTools = List.of();
+    private static java.util.Map<Integer, ItemStack> hudIcons = java.util.Map.of();
+    private static java.util.Map<Integer, Integer> hudTotals = java.util.Map.of();
+    private static int hudTrayCells;
+    private static ItemStack hudBuildingStack = ItemStack.EMPTY;
+
+    private static void refreshHudCache(BackpackData d) {
+        if (hudCacheSource == d) return;
+        hudCacheSource = d;
+        List<Piece> tools = new java.util.ArrayList<>();
+        java.util.Map<Integer, ItemStack> icons = new java.util.HashMap<>();
+        java.util.Map<Integer, Integer> totals = new java.util.HashMap<>();
+        Piece[] occ = null;
+        for (Piece p : d.pieces) {
+            if (!p.inGrid || !p.isTool()) continue;
+            tools.add(p);
+            icons.put(p.id, PieceItems.iconStackShared(p));
+            if (occ == null) occ = d.occupancyArray();
+            totals.put(p.id, Math.max(1, d.effectiveCooldown(p, occ)));
+        }
+        hudTools = tools;
+        hudIcons = icons;
+        hudTotals = totals;
+        hudTrayCells = d.trayPuzzleCells();
+        hudBuildingStack = d.buildingCount > 0
+                ? PieceItems.stackOf(d.buildingItemId, d.buildingCount, d.buildingTag)
+                : ItemStack.EMPTY;
+    }
 
     /** Last seen pending count; -1 until first sync after login. */
     private static int lastPendingUpgrades = -1;
@@ -95,7 +132,12 @@ public final class ClientSetup {
                     // puzzle XP bar above the vanilla experience bar
                     int barW = 182;
                     int x = screenW / 2 - barW / 2;
-                    int y = screenH - 54; // above hearts/armour rows
+                    // Above hearts/armour rows; extra heart rows from
+                    // the vitality card (up to 3) push armour up, so
+                    // the bar follows instead of covering it.
+                    int heartRows = Math.max(1, (int) Math.ceil(
+                            mc.player.getMaxHealth() / 20.0));
+                    int y = screenH - 54 - (heartRows - 1) * 10;
                     g.fill(x, y, x + barW, y + 3, 0xAA373737);
                     int need = Math.max(1, d.xpForNextLevel());
                     float xpFrac = Math.max(0f, Math.min(1f, (float) d.xp / need));
@@ -110,9 +152,10 @@ public final class ClientSetup {
                                 0xFF35B6D9, true);
                     }
 
+                    refreshHudCache(d);
                     // bottom-left building slot icon while placement is on
                     if (d.buildingMode && d.buildingCount > 0) {
-                        ItemStack stack = PieceItems.stackOf(d.buildingItemId, d.buildingCount, d.buildingTag);
+                        ItemStack stack = hudBuildingStack;
                         g.renderItem(stack, 6, screenH - 24);
                         g.renderItemDecorations(mc.font, stack, 6, screenH - 24);
                         // Cap width so the label never runs under the
@@ -155,8 +198,8 @@ public final class ClientSetup {
     /** Dark translucent bottom-right panel (video HUD). */
     private static void drawCooldownPanel(Minecraft mc, net.minecraft.client.gui.GuiGraphics g,
                                           BackpackData d, int screenW, int screenH) {
-        List<Piece> allTools = new java.util.ArrayList<>();
-        for (Piece p : d.pieces) if (p.inGrid && p.isTool()) allTools.add(p);
+        refreshHudCache(d);
+        List<Piece> allTools = hudTools;
         // Late game can hold 27 swords; cap rows so the panel stays on screen.
         int maxRows = Math.max(1, (screenH - 90) / 14);
         List<Piece> tools = allTools.size() > maxRows ? allTools.subList(0, maxRows) : allTools;
@@ -184,24 +227,20 @@ public final class ClientSetup {
                     x + 6, cy + 2, w - 12, 0xFFAAAAAA);
             cy += 14;
         }
-        // Built once per frame, and only when a tool row needs it:
-        // with no grid tools the map was allocated per frame for
-        // nothing (自迭代第9批).
-        java.util.Map<Long, Piece> occ = tools.isEmpty()
-                ? java.util.Map.of() : d.occupancyMap();
         for (Piece tool : tools) {
-            // small icon
+            // small icon (cached stack, rebuilt only on sync)
             g.pose().pushPose();
             g.pose().translate(x + 4, cy, 0);
             g.pose().scale(0.75f, 0.75f, 1.0f);
-            g.renderItem(PieceItems.iconStack(tool), 0, 0);
+            ItemStack icon = hudIcons.get(tool.id);
+            if (icon != null) g.renderItem(icon, 0, 0);
             g.pose().popPose();
             // mode letter
             int modeColor = tool.mode == ToolMode.AUTO ? 0xFF7CFC00
                     : tool.mode == ToolMode.MANUAL ? 0xFFFFD54F : 0xFF888888;
             g.drawString(mc.font, tool.mode.letter, x + 19, cy + 2, modeColor, true);
             // segmented cooldown bar (filled = ready fraction)
-            int total = Math.max(1, d.effectiveCooldown(tool, occ));
+            int total = hudTotals.getOrDefault(tool.id, 1);
             float ready = tool.cooldown <= 0 ? 1.0f
                     : 1.0f - Math.min(1.0f, (float) tool.cooldown / total);
             int segments = 8, segW = 5;
@@ -229,7 +268,10 @@ public final class ClientSetup {
                 drawFit(mc, g, Component.translatable("hud.puzzlebackpack.ready"),
                         x + 112, cy + 2, w - 116, 0xFF7CFC00);
             } else {
-                String secs = String.format(java.util.Locale.ROOT, "%.1fs", tool.cooldown / 20.0f);
+                // Integer tenths instead of String.format (Formatter
+                // is heavy at 60-144 fps x every cooling tool).
+                int tenths = (tool.cooldown * 10 + 10) / 20;
+                String secs = (tenths / 10) + "." + (tenths % 10) + "s";
                 g.drawString(mc.font, secs, x + 112, cy + 2, 0xFFFFD54F, true);
             }
             cy += 14;
@@ -242,7 +284,7 @@ public final class ClientSetup {
         }
         // Count puzzle CELLS (a 2-cell piece is 2), and never claim
         // "B paused/placing" while the building slot is empty.
-        int trayCells = d.trayPuzzleCells(); // once per frame, not per branch
+        int trayCells = hudTrayCells; // cached per sync
         Component footer = d.buildingCount <= 0
                 ? Component.translatable("hud.puzzlebackpack.footer", trayCells)
                 : Component.translatable(d.buildingMode
@@ -252,14 +294,21 @@ public final class ClientSetup {
         drawFit(mc, g, footer, x + 6, cy + 2, w - 12, 0xFFAAAAAA);
     }
 
-    /** No vanilla hotbar; health/hunger/experience overlays stay. */
+    /**
+     * No vanilla hotbar and no vanilla XP bar (video 06:21: the XP
+     * bar to watch is the backpack's; the puzzle bar above replaces
+     * it). Health/hunger/armour overlays stay. Overlay id is checked
+     * before touching the player: this event fires for every vanilla
+     * overlay every frame (0.12.1 perf).
+     */
     @SubscribeEvent
     public void onRenderOverlay(RenderGuiOverlayEvent.Pre e) {
+        ResourceLocation id = e.getOverlay().id();
+        boolean hotbar = id.equals(VanillaGuiOverlay.HOTBAR.id());
+        if (!hotbar && !id.equals(VanillaGuiOverlay.EXPERIENCE_BAR.id())) return;
         Minecraft mc = Minecraft.getInstance();
         if (mc.player == null || mc.player.isCreative() || mc.player.isSpectator()) return;
-        if (e.getOverlay().id().equals(VanillaGuiOverlay.HOTBAR.id())) {
-            e.setCanceled(true);
-        }
+        e.setCanceled(true);
     }
 
     /** AUTO tools orbit the player and lunge on strikes (OrbitClient). */
@@ -440,14 +489,28 @@ public final class ClientSetup {
     /** Mirror of the server's requiredKind: multi-tag blocks use
      *  whichever division tool is actually ready, not always the
      *  first tag's kind (自迭代第3批). */
+    // Static division tables: requiredKind runs per break-speed check
+    // (client prediction) and used to allocate both arrays per call.
+    private static final PieceKind[] DIVISION_KINDS =
+            {PieceKind.AXE, PieceKind.PICKAXE, PieceKind.SHOVEL, PieceKind.AXE};
+    @SuppressWarnings("unchecked")
+    private static final net.minecraft.tags.TagKey<net.minecraft.world.level.block.Block>[]
+            DIVISION_TAGS = new net.minecraft.tags.TagKey[]{
+                    net.minecraft.tags.BlockTags.MINEABLE_WITH_AXE,
+                    net.minecraft.tags.BlockTags.MINEABLE_WITH_PICKAXE,
+                    net.minecraft.tags.BlockTags.MINEABLE_WITH_SHOVEL,
+                    net.minecraft.tags.BlockTags.MINEABLE_WITH_HOE};
     private static PieceKind requiredKind(BackpackData d,
             net.minecraft.world.level.block.state.BlockState state) {
-        PieceKind[] kinds = {PieceKind.AXE, PieceKind.PICKAXE, PieceKind.SHOVEL};
-        net.minecraft.tags.TagKey<net.minecraft.world.level.block.Block>[] tags =
-                new net.minecraft.tags.TagKey[]{
-                        net.minecraft.tags.BlockTags.MINEABLE_WITH_AXE,
-                        net.minecraft.tags.BlockTags.MINEABLE_WITH_PICKAXE,
-                        net.minecraft.tags.BlockTags.MINEABLE_WITH_SHOVEL};
+        // Mirror of server strict division for tagless blocks.
+        if (state.is(net.minecraft.tags.BlockTags.LEAVES)
+                || state.is(net.minecraft.world.level.block.Blocks.BAMBOO)
+                || state.is(net.minecraft.world.level.block.Blocks.BAMBOO_SAPLING))
+            return PieceKind.AXE;
+        if (state.is(net.minecraft.world.level.block.Blocks.COBWEB))
+            return PieceKind.SWORD;
+        PieceKind[] kinds = DIVISION_KINDS;
+        var tags = DIVISION_TAGS;
         PieceKind first = null;
         for (int i = 0; i < kinds.length; i++) {
             if (!state.is(tags[i])) continue;
@@ -512,7 +575,9 @@ public final class ClientSetup {
                 mc.player.isInWater() && !net.minecraft.world.item.enchantment.EnchantmentHelper
                         .hasAquaAffinity(mc.player),
                 !mc.player.onGround());
-        e.setNewSpeed((tool.tier.mineSpeed + (eff > 0 ? eff * eff + 1 : 0)) * mult);
+        e.setNewSpeed((Core.baseMineSpeed(kind, tool.tier,
+                        e.getState().is(net.minecraft.world.level.block.Blocks.COBWEB))
+                        + (eff > 0 ? eff * eff + 1 : 0)) * mult);
     }
 
     @SubscribeEvent

@@ -58,6 +58,8 @@ public final class ModNetwork {
         SORT_POUCH, COLLECT_ALL
     }
 
+    private static final Action[] ACTION_VALUES = Action.values(); // values() clones per packet
+
     public static final class ActionPacket {
         public final Action action;
         public final int a, b, c, d;
@@ -74,7 +76,7 @@ public final class ModNetwork {
             // let handle() discard it with a log line.
             int ordinal = buf.readVarInt();
             int a = buf.readInt(), b = buf.readInt(), c = buf.readInt(), d = buf.readInt();
-            Action[] actions = Action.values();
+            Action[] actions = ACTION_VALUES;
             if (ordinal < 0 || ordinal >= actions.length) {
                 PuzzleBackpackMod.LOGGER.warn(
                         "Discarding puzzle backpack action with illegal ordinal {}", ordinal);
@@ -232,8 +234,16 @@ public final class ModNetwork {
             NetworkEvent.Context c = ctx.get();
             c.enqueueWork(() -> net.minecraftforge.fml.DistExecutor.unsafeRunWhenOn(
                     net.minecraftforge.api.distmarker.Dist.CLIENT,
-                    () -> () -> OrbitClient.strike(p.player, p.pieceId, p.entityId, p.block,
-                            p.itemId, p.tag, p.mode, p.durationMs)));
+                    () -> () -> {
+                        OrbitClient.strike(p.player, p.pieceId, p.entityId, p.block,
+                                p.itemId, p.tag, p.mode, p.durationMs);
+                        // Own swing: local cooldown, no full sync needed.
+                        var mc = net.minecraft.client.Minecraft.getInstance();
+                        if (mc.player != null && p.mode != StrikePacket.MODE_CANCEL
+                                && mc.player.getUUID().equals(p.player))
+                            com.dafeiyu.puzzlebackpack.client.ClientData
+                                    .onOwnStrike(p.pieceId);
+                    }));
             c.setPacketHandled(true);
         }
     }
@@ -254,10 +264,38 @@ public final class ModNetwork {
                 StrikePacket::handle, java.util.Optional.of(NetworkDirection.PLAY_TO_CLIENT));
     }
 
+    // 0.12.1 round2 sync coalescer: several runtime paths used to
+    // full-sync in the same tick (kill drops + tick dirty, break +
+    // pendingSync...). First sync in a tick goes out immediately;
+    // later ones in the same tick collapse into one flush at the
+    // next player tick, so no state change is lost, just batched.
+    private static final Map<UUID, Long> LAST_SYNC_TICK = new ConcurrentHashMap<>();
+    private static final java.util.Set<UUID> PENDING_SYNC =
+            java.util.concurrent.ConcurrentHashMap.newKeySet();
+    public static long lastSyncTick(ServerPlayer player) {
+        return LAST_SYNC_TICK.getOrDefault(player.getUUID(), -1000L);
+    }
+    /** Flush a coalesced sync; called from the player tick. */
+    public static void flushPendingSync(ServerPlayer player) {
+        if (PENDING_SYNC.remove(player.getUUID())) doSync(player);
+    }
+
     public static void sync(ServerPlayer player) {
+        if (player instanceof net.minecraftforge.common.util.FakePlayer) return;
+        long now = player.level().getGameTime();
+        if (LAST_SYNC_TICK.getOrDefault(player.getUUID(), -1000L) == now) {
+            PENDING_SYNC.add(player.getUUID());
+            return;
+        }
+        doSync(player);
+    }
+
+    private static void doSync(ServerPlayer player) {
         // Fake players never enter the system: no starter board in
         // their NBT, no packet to a dummy connection (自迭代第9批).
         if (player instanceof net.minecraftforge.common.util.FakePlayer) return;
+        LAST_SYNC_TICK.put(player.getUUID(), player.level().getGameTime());
+        PENDING_SYNC.remove(player.getUUID());
         // Issue any pending offer server-side first: the sync strips
         // the offer seed, so a snapshot-less pending upgrade would make
         // the client mirror invent a different group (seed 0) whose
@@ -329,9 +367,14 @@ public final class ModNetwork {
      *  animation plays while the server settles the hit at
      *  Core.ATTACK_HIT_TICK, i.e. as the blade visually connects. */
     public static void strikeEntity(ServerPlayer player, Piece piece, int entityId) {
+        // AUTO tools already orbit on every client with their icon
+        // stack; sending itemId+tag (enchanted tag = hundreds of
+        // chars) per swing was pure waste. MANUAL tools do not orbit,
+        // so they still carry their identity (0.12.1 perf).
+        boolean auto = piece.mode == Core.ToolMode.AUTO;
         CHANNEL.send(PacketDistributor.TRACKING_ENTITY_AND_SELF.with(() -> player),
                 new StrikePacket(player.getUUID(), piece.id, entityId, null,
-                        itemIdOf(piece), piece.tag,
+                        auto ? "" : itemIdOf(piece), auto ? "" : piece.tag,
                         StrikePacket.MODE_ATTACK, Core.ATTACK_ANIM_TICKS * 50));
     }
 
@@ -340,9 +383,11 @@ public final class ModNetwork {
      *  returning over the last 250ms as the block breaks. */
     public static void strikeMining(ServerPlayer player, int pieceId, BlockPos pos,
                                     int durationMs, String itemId, String tag) {
+        // Mining tools are AUTO (orbiting, icon known client-side):
+        // identity fields omitted like AUTO attack strikes.
         CHANNEL.send(PacketDistributor.TRACKING_ENTITY_AND_SELF.with(() -> player),
                 new StrikePacket(player.getUUID(), pieceId, -1, pos,
-                        itemId, tag, StrikePacket.MODE_MINING, durationMs));
+                        "", "", StrikePacket.MODE_MINING, durationMs));
     }
 
     /** Mining knock resent to one watcher who started tracking the
@@ -352,7 +397,7 @@ public final class ModNetwork {
                                       String itemId, String tag) {
         CHANNEL.send(PacketDistributor.PLAYER.with(() -> watcher),
                 new StrikePacket(player.getUUID(), pieceId, -1, pos,
-                        itemId, tag, StrikePacket.MODE_MINING, durationMs));
+                        "", "", StrikePacket.MODE_MINING, durationMs));
     }
 
     /** Cancel/return (mode 2): mining finished or aborted early; the
