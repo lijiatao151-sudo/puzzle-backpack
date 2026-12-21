@@ -308,6 +308,23 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
                     : p.mode == ToolMode.MANUAL ? 0xFFE0B33C : 0xFF777777;
             g.fill(ax + 1, ay + 1, ax + 5, ay + 5, marker);
             g.drawString(font, p.mode.letter, ax + 6, ay + 1, 0xFFFFFFFF, true);
+            // Durability bar along the shape bottom, red under 20%
+            // (100条#29); cooldown sweep + seconds (100条#30).
+            if (p.maxDurability > 0) {
+                float frac = Math.max(0f, Math.min(1f,
+                        (float) p.durability / p.maxDurability));
+                int barY = by + bh - 3;
+                g.fill(bx + 1, barY, bx + bw - 1, barY + 2, 0xFF222222);
+                g.fill(bx + 1, barY, bx + 1 + (int) ((bw - 2) * frac),
+                        barY + 2, frac < 0.2f ? 0xFFFF4444 : 0xFF44CC44);
+            }
+            if (p.cooldown > 0) {
+                g.fill(bx + 1, by + 1, bx + bw - 1, by + bh - 1, 0x55000000);
+                String secs = String.format(java.util.Locale.ROOT,
+                        "%.1f", p.cooldown / 20.0f);
+                g.drawString(font, secs, bx + bw - font.width(secs) - 1,
+                        by + 1, 0xFFFFD54F, true);
+            }
         }
         if (p.kind == PieceKind.MATERIAL && p.count > 1) {
             // Counts run to 999999: shrink into the cell instead of
@@ -329,9 +346,16 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
 
     private void drawRightPanel(GuiGraphics g, int x, int y, BackpackData d) {
         int rx = x + UiLayout.RIGHT_X;
+        g.drawString(font, "x", x + UiLayout.PANEL_W - 9, y + 2,
+                UiLayout.TEXT_DIM, false); // close button (100条#33)
         // pouch 4x2 (8 slots)
         drawFit(g, Component.translatable("screen.puzzlebackpack.pouch"),
-                rx + 8, y + 6, UiLayout.RIGHT_W - 16, UiLayout.TEXT);
+                rx + 8, y + 6, 40, UiLayout.TEXT);
+        // Sort / collect-all mini buttons (100条#24/#26).
+        drawMiniButton(g, rx + 44, y + 4,
+                Component.translatable("screen.puzzlebackpack.sort"));
+        drawMiniButton(g, rx + 66, y + 4,
+                Component.translatable("screen.puzzlebackpack.collect"));
         for (int i = 0; i < Core.POUCH_SLOTS; i++) {
             int sx = x + UiLayout.POUCH_X + (i % 4) * 18;
             int sy = y + UiLayout.POUCH_Y + (i / 4) * 18;
@@ -375,6 +399,17 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
         drawFit(g, Component.literal(pageText),
                 rx + UiLayout.RIGHT_W - 8 - Math.min(24, font.width(pageText)),
                 y + UiLayout.TRAY_PANEL_Y + 4, 24, UiLayout.TEXT);
+        // Page arrows + dots (100条#22), not just the wheel.
+        if (pages > 1) {
+            g.drawString(font, "<", rx + 52, y + UiLayout.TRAY_PANEL_Y + 4,
+                    trayPage > 0 ? UiLayout.TEXT : UiLayout.TEXT_DIM, false);
+            g.drawString(font, ">", rx + 58, y + UiLayout.TRAY_PANEL_Y + 4,
+                    trayPage < pages - 1 ? UiLayout.TEXT : UiLayout.TEXT_DIM, false);
+            for (int i = 0; i < Math.min(pages, 8); i++)
+                g.fill(rx + 66 + i * 4, y + UiLayout.TRAY_PANEL_Y + 7,
+                        rx + 68 + i * 4, y + UiLayout.TRAY_PANEL_Y + 9,
+                        i == trayPage ? 0xFF35B6D9 : 0xFF888888);
+        }
         for (int i = 0; i < UiLayout.TRAY_PER_PAGE; i++) {
             int idx = trayPage * UiLayout.TRAY_PER_PAGE + i;
             int ex = x + UiLayout.TRAY_X;
@@ -430,6 +465,21 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
             drawFitCentered(g, label, bx + UiLayout.TARGET_BTN_W / 2, by + 3,
                     UiLayout.TARGET_BTN_W - 2, UiLayout.TEXT_LIGHT);
         }
+        // All / none in the empty third slot of row 2 (100条#36).
+        int[] pos = targetButtonPos(5);
+        int bx = x + pos[0], by = y + pos[1];
+        g.fill(bx, by, bx + UiLayout.TARGET_BTN_W, by + UiLayout.TARGET_BTN_H,
+                UiLayout.TARGET_OFF);
+        drawFitCentered(g, Component.translatable("screen.puzzlebackpack.target.all"),
+                bx + 6, by + 3, 12, UiLayout.TEXT_LIGHT);
+        drawFitCentered(g, Component.translatable("screen.puzzlebackpack.target.none"),
+                bx + 18, by + 3, 12, UiLayout.TEXT_LIGHT);
+    }
+
+    private void drawMiniButton(GuiGraphics g, int bx, int by, Component label) {
+        g.fill(bx, by, bx + 20, by + 11, UiLayout.TARGET_OFF);
+        g.fill(bx, by, bx + 20, by + 1, UiLayout.PANEL_LIGHT);
+        drawFitCentered(g, label, bx + 10, by + 2, 19, UiLayout.TEXT_LIGHT);
     }
 
     private int[] targetButtonPos(int i) {
@@ -771,6 +821,49 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
             rotateHeld();
             return true;
         }
+        // close X (top-right of the right panel, 100条#33)
+        if (button == 0 && mx >= leftPos + UiLayout.PANEL_W - 12
+                && mx < leftPos + UiLayout.PANEL_W
+                && my >= topPos && my < topPos + 12) {
+            onClose();
+            return true;
+        }
+        // sort / collect mini buttons in the pouch header
+        if (button == 0 && my >= topPos + 4 && my < topPos + 15) {
+            int rx = leftPos + UiLayout.RIGHT_X;
+            if (mx >= rx + 44 && mx < rx + 64) {
+                ModNetwork.sendAction(new ActionPacket(Action.SORT_POUCH));
+                return true;
+            }
+            if (mx >= rx + 66 && mx < rx + 86) {
+                ModNetwork.sendAction(new ActionPacket(Action.COLLECT_ALL));
+                return true;
+            }
+        }
+        // tray page arrows
+        if (button == 0 && my >= topPos + UiLayout.TRAY_PANEL_Y + 2
+                && my < topPos + UiLayout.TRAY_PANEL_Y + 14) {
+            int rx = leftPos + UiLayout.RIGHT_X;
+            int pages = Math.max(1, (d.trayPieces().size()
+                    + UiLayout.TRAY_PER_PAGE - 1) / UiLayout.TRAY_PER_PAGE);
+            if (mx >= rx + 50 && mx < rx + 57 && trayPage > 0) {
+                trayPage--; return true;
+            }
+            if (mx >= rx + 57 && mx < rx + 64 && trayPage < pages - 1) {
+                trayPage++; return true;
+            }
+        }
+        // target all / none (empty third slot, row 2)
+        if (button == 0) {
+            int[] pos = targetButtonPos(5);
+            int bx = leftPos + pos[0], by = topPos + pos[1];
+            if (mx >= bx && mx < bx + UiLayout.TARGET_BTN_W
+                    && my >= by && my < by + UiLayout.TARGET_BTN_H) {
+                ModNetwork.sendAction(new ActionPacket(Action.TOGGLE_TARGET,
+                        mx < bx + 12 ? -1 : -2, 0, 0, 0));
+                return true;
+            }
+        }
         // target buttons
         for (int i = 0; i < 5; i++) {
             int[] pos = targetButtonPos(i);
@@ -929,8 +1022,7 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
                 clearHeld();
                 return true;
             }
-            if (gridPieceAt(cell[0], cell[1]) != null)
-                notice("screen.puzzlebackpack.hint_swap_pouch");
+            notice(placeFailKey(d, p, tx, ty));
             return false;
         }
         if (p.kind == PieceKind.PUZZLE) {
@@ -941,6 +1033,7 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
                 clearHeld();
                 return true;
             }
+            notice("screen.puzzlebackpack.hint_place_shape");
             return false;
         }
         if (d.canPlace(p, tx, ty, heldRotation)) {
@@ -961,7 +1054,24 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
             clearHeld();
             return true;
         }
+        notice(placeFailKey(d, p, tx, ty));
         return false;
+    }
+
+    /** Why a drop failed, for the action-bar notice (100条#21). */
+    private String placeFailKey(BackpackData d, Piece p, int tx, int ty) {
+        for (int[] c : p.cellsAt(heldRotation)) {
+            int gx = tx + c[0], gy = ty + c[1];
+            if (gx < 0 || gy < 0 || gx >= UiLayout.GRID_COLS
+                    || gy >= UiLayout.GRID_ROWS)
+                return "screen.puzzlebackpack.hint_place_out";
+            if (!d.isUnlocked(gx, gy))
+                return "screen.puzzlebackpack.hint_place_locked";
+            Piece occ = gridPieceAt(gx, gy);
+            if (occ != null && occ.id != p.id)
+                return "screen.puzzlebackpack.hint_place_overlap";
+        }
+        return "screen.puzzlebackpack.hint_swap_pouch";
     }
 
     @Override

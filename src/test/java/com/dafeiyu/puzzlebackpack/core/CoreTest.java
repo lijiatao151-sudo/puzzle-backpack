@@ -1824,6 +1824,20 @@ class CoreTest {
         assertFalse(Core.toolHandlesEntityClick(false));
     }
 
+    @Test void sortPouchMergesAndSorts() {
+        BackpackData d = BackpackData.createStarter(3);
+        for (var s : d.pouch) s.clear();
+        d.pouchAdd("minecraft:iron_ingot", 10, 64);
+        d.pouchAdd("minecraft:coal", 5, 64);
+        d.pouchAdd("minecraft:iron_ingot", 60, 64);
+        assertTrue(d.sortPouch());
+        assertEquals("minecraft:coal", d.pouch[0].itemId);
+        assertEquals("minecraft:iron_ingot", d.pouch[1].itemId);
+        assertEquals(64, d.pouch[1].count);
+        assertEquals(6, d.pouch[2].count);
+        assertFalse(d.sortPouch(), "already sorted: no change");
+    }
+
     @Test void displayDamageForPouchStacks() {
         assertEquals(0, Core.displayDamage(250, -1), "full / not damageable");
         assertEquals(0, Core.displayDamage(250, 250));

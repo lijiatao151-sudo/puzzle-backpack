@@ -193,8 +193,13 @@ public class UpgradeScreen extends Screen {
                 canReroll ? 0xFF4A4A52 : 0xFF333338, 0xFF232328);
         border(g, rx, ry, rw, UiLayout.UP_REROLL_H,
                 hoverReroll && canReroll ? 0xFFFFD75E : 0xFF8A8A96);
-        Component reroll = Component.literal("\u00d72 ")
-                .append(Component.translatable("screen.puzzlebackpack.reroll"));
+        // Shortage shown on the bar itself, not only in the tooltip
+        // (100条#42): how much gold is missing and where it lives.
+        Component reroll = gold >= 2
+                ? Component.literal("\u00d72 ").append(
+                        Component.translatable("screen.puzzlebackpack.reroll"))
+                : Component.translatable(
+                        "screen.puzzlebackpack.reroll_need", 2 - gold);
         int textW = Math.min(font.width(reroll), rw - 44);
         int iconX = cxMid - (textW + 22) / 2;
         g.renderItem(new ItemStack(Items.GOLD_INGOT), iconX, ry + 3);

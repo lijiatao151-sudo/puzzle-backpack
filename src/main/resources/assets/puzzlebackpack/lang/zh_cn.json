@@ -130,5 +130,14 @@
   "tooltip.puzzlebackpack.tool.axe": "斧：砍斧类可挖方块（原木等），左键飞过去砍",
   "tooltip.puzzlebackpack.tool.pickaxe": "镐：挖镐类可挖方块（矿石/石头等），左键飞过去挖",
   "tooltip.puzzlebackpack.tool.shovel": "铲子：挖铲类可挖方块（泥土/沙等），左键飞过去挖",
-  "tooltip.puzzlebackpack.tool.sword": "剑：自动攻击生物（A自动/M手动/X禁用）"
+  "tooltip.puzzlebackpack.tool.sword": "剑：自动攻击生物（A自动/M手动/X禁用）",
+  "screen.puzzlebackpack.sort": "整理",
+  "screen.puzzlebackpack.collect": "收回",
+  "screen.puzzlebackpack.target.all": "全选",
+  "screen.puzzlebackpack.target.none": "全不选",
+  "screen.puzzlebackpack.hint_place_locked": "放不下：有格子还没解锁",
+  "screen.puzzlebackpack.hint_place_out": "放不下：超出网格范围",
+  "screen.puzzlebackpack.hint_place_overlap": "放不下：和已有件重叠",
+  "screen.puzzlebackpack.hint_place_shape": "放不下：拼图形状要正好盖住未解锁格",
+  "screen.puzzlebackpack.reroll_need": "还差 %s 金锭（在收纳袋）"
 }

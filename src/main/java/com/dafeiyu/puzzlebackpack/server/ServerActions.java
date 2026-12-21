@@ -232,7 +232,8 @@ public final class ServerActions {
         boolean menuAction = switch (p.action) {
             case MOVE_PIECE, PIECE_TO_TRAY, PIECE_TO_POUCH, SPLIT_PUZZLE,
                  PLACE_PUZZLE, CYCLE_MODE, TOGGLE_TARGET, POUCH_CLICK, SWAP_PIECES,
-                 BUILDING_CLICK, POUCH_TO_GRID, POUCH_DROP -> true;
+                 BUILDING_CLICK, POUCH_TO_GRID, POUCH_DROP, SORT_POUCH,
+                 COLLECT_ALL -> true;
             default -> false;
         };
         if (menuAction && (!(player.containerMenu instanceof BackpackMenu menu)
@@ -276,7 +277,14 @@ public final class ServerActions {
                 // Only the five real target bits may be toggled.
                 int valid = Core.TARGET_HOSTILE | Core.TARGET_NEUTRAL | Core.TARGET_ANIMAL
                         | Core.TARGET_PLAYER | Core.TARGET_PET;
-                if (p.a != 0 && (p.a & ~valid) == 0 && Integer.bitCount(p.a) == 1) {
+                if (p.a == -1) { // select all (100条#36)
+                    changed = d.autoTargetMask != valid;
+                    d.autoTargetMask = valid;
+                } else if (p.a == -2) { // select none
+                    changed = d.autoTargetMask != 0;
+                    d.autoTargetMask = 0;
+                } else if (p.a != 0 && (p.a & ~valid) == 0
+                        && Integer.bitCount(p.a) == 1) {
                     d.autoTargetMask ^= p.a;
                     changed = true;
                 }
@@ -297,6 +305,15 @@ public final class ServerActions {
             case POUCH_CLICK -> changed = pouchClick(player, d, p.a, p.b != 0);
             case POUCH_TO_GRID -> changed = pouchToGrid(player, d, p.a, p.b, p.c, p.d);
             case POUCH_DROP -> changed = pouchDrop(player, d, p.a, p.b != 0);
+            case SORT_POUCH -> changed = d.sortPouch();
+            case COLLECT_ALL -> {
+                // Non-tool, non-puzzle grid pieces back to the pouch
+                // (100条#26); tools and puzzle pieces stay put.
+                for (Piece pc : new java.util.ArrayList<>(d.pieces))
+                    if (pc.inGrid && !pc.isTool()
+                            && pc.kind != PieceKind.PUZZLE)
+                        changed |= pieceToPouch(player, d, pc.id);
+            }
             case BUILDING_CLICK -> changed = buildingClick(player, d);
             case TOGGLE_BUILDING_MODE -> { d.buildingMode = !d.buildingMode; changed = true; }
         }

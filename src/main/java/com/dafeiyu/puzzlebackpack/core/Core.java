@@ -1660,6 +1660,60 @@ public final class Core {
             return left;
         }
 
+        /** One-click pouch tidy (100条#24): merge identical stacks
+         *  (same id/tag/durability/mode, cap 64) and sort by item id
+         *  then count desc. Returns true when anything moved. */
+        public boolean sortPouch() {
+            java.util.List<PouchSlot> items = new java.util.ArrayList<>();
+            for (PouchSlot s : pouch) {
+                if (s.empty()) continue;
+                PouchSlot found = null;
+                for (PouchSlot it : items)
+                    if (it.itemId.equals(s.itemId) && it.durability == s.durability
+                            && java.util.Objects.equals(it.tag, s.tag)
+                            && java.util.Objects.equals(it.mode, s.mode)
+                            && it.count < 64) { found = it; break; }
+                if (found == null) {
+                    PouchSlot copy = new PouchSlot();
+                    copy.itemId = s.itemId; copy.count = s.count;
+                    copy.durability = s.durability; copy.tag = s.tag;
+                    copy.mode = s.mode;
+                    items.add(copy);
+                } else {
+                    int put = Math.min(64 - found.count, s.count);
+                    found.count += put;
+                    if (put < s.count) {
+                        PouchSlot copy = new PouchSlot();
+                        copy.itemId = s.itemId; copy.count = s.count - put;
+                        copy.durability = s.durability; copy.tag = s.tag;
+                        copy.mode = s.mode;
+                        items.add(copy);
+                    }
+                }
+            }
+            items.sort(java.util.Comparator
+                    .comparing((PouchSlot s) -> s.itemId)
+                    .thenComparingInt(s -> -s.count));
+            boolean changed = false;
+            for (int i = 0; i < pouch.length; i++) {
+                PouchSlot want = i < items.size() ? items.get(i) : null;
+                PouchSlot cur = pouch[i];
+                if (want == null) {
+                    if (!cur.empty()) { cur.clear(); changed = true; }
+                } else if (cur.empty() || !cur.itemId.equals(want.itemId)
+                        || cur.count != want.count
+                        || cur.durability != want.durability
+                        || !java.util.Objects.equals(cur.tag, want.tag)
+                        || !java.util.Objects.equals(cur.mode, want.mode)) {
+                    cur.itemId = want.itemId; cur.count = want.count;
+                    cur.durability = want.durability; cur.tag = want.tag;
+                    cur.mode = want.mode;
+                    changed = true;
+                }
+            }
+            return changed;
+        }
+
         public boolean pouchConsume(String itemId, int count) {
             if (count <= 0 || pouchCount(itemId) < count) return false;
             int left = count;

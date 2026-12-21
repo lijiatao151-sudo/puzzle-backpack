@@ -130,5 +130,14 @@
   "tooltip.puzzlebackpack.tool.axe": "Axe: chops axe-mineable blocks (logs etc.); left-click to send it flying",
   "tooltip.puzzlebackpack.tool.pickaxe": "Pickaxe: mines pickaxe-mineable blocks (ores/stone etc.); left-click to send it flying",
   "tooltip.puzzlebackpack.tool.shovel": "Shovel: digs shovel-mineable blocks (dirt/sand etc.); left-click to send it flying",
-  "tooltip.puzzlebackpack.tool.sword": "Sword: auto-attacks creatures (A/M/X)"
+  "tooltip.puzzlebackpack.tool.sword": "Sword: auto-attacks creatures (A/M/X)",
+  "screen.puzzlebackpack.sort": "Sort",
+  "screen.puzzlebackpack.collect": "Collect",
+  "screen.puzzlebackpack.target.all": "All",
+  "screen.puzzlebackpack.target.none": "None",
+  "screen.puzzlebackpack.hint_place_locked": "Cannot place: some cells are locked",
+  "screen.puzzlebackpack.hint_place_out": "Cannot place: outside the grid",
+  "screen.puzzlebackpack.hint_place_overlap": "Cannot place: overlaps another piece",
+  "screen.puzzlebackpack.hint_place_shape": "Cannot place: shape must exactly cover locked cells",
+  "screen.puzzlebackpack.reroll_need": "Need %s more gold (in pouch)"
 }
