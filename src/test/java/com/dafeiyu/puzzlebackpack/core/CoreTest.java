@@ -110,7 +110,7 @@ class CoreTest {
         assertTrue(pick(d, UpgradeCard.LOOP_SPEED_8));
         assertEquals(18, d.speedBonusPercent, "+8% version stacks too");
         assertTrue(d.effectiveCooldown(sword) < cd0);
-        // exact formula: ceil(40 * 100/118) = 34
+        // exact formula: round(40 * 100/118) = 34
         assertEquals(34, d.effectiveCooldown(sword));
     }
 
@@ -885,5 +885,86 @@ class CoreTest {
         PouchSlot slot = new PouchSlot();
         slot.itemId = null; slot.count = 5;
         assertTrue(slot.empty());
+    }
+
+    @Test void loopSpeedFirstPickNeverQuantizedToNoOp() {
+        // Regression: ceil() made +5% a no-op for every base cooldown
+        // <= 20 ticks (9/24 tier/kind combos) and +8% a no-op at 12.
+        for (ToolTier tier : ToolTier.values())
+            for (PieceKind kind : new PieceKind[]{PieceKind.SWORD, PieceKind.AXE,
+                    PieceKind.PICKAXE, PieceKind.SHOVEL}) {
+                BackpackData d = new BackpackData();
+                Piece tool = new Piece(1, kind);
+                tool.tier = tier; tool.inGrid = true;
+                d.pieces.add(tool);
+                int base = d.effectiveCooldown(tool);
+                d.speedBonusPercent = 5;
+                assertTrue(d.effectiveCooldown(tool) < base,
+                        "+5% must shorten " + tier + " " + kind);
+                d.speedBonusPercent = 8;
+                assertTrue(d.effectiveCooldown(tool) < base,
+                        "+8% must shorten " + tier + " " + kind);
+            }
+        // Material percents round to nearest too: redstone -15% on a
+        // 20-tick sword is exactly 17, coal -20% exactly 16.
+        BackpackData d = BackpackData.createStarter(1);
+        d.unlockFirstCells(54);
+        Piece sword = new Piece(90, PieceKind.SWORD);
+        sword.tier = ToolTier.NETHERITE; sword.inGrid = true; sword.x = 4; sword.y = 2;
+        Piece coal = new Piece(91, PieceKind.MATERIAL);
+        coal.material = Material.COAL; coal.inGrid = true; coal.x = 3; coal.y = 2;
+        d.pieces.clear(); d.pieces.add(sword); d.pieces.add(coal);
+        assertEquals(16, d.effectiveCooldown(sword));
+    }
+
+    @Test void bestMiningToolGoldSpeedVsHarvestGate() {
+        BackpackData d = new BackpackData();
+        Piece gold = new Piece(1, PieceKind.PICKAXE);
+        gold.tier = ToolTier.GOLD; gold.inGrid = true;
+        Piece stone = new Piece(2, PieceKind.PICKAXE);
+        stone.tier = ToolTier.STONE; stone.inGrid = true;
+        Piece diamond = new Piece(3, PieceKind.PICKAXE);
+        diamond.tier = ToolTier.DIAMOND; diamond.inGrid = true;
+        d.pieces.addAll(List.of(gold, stone, diamond));
+        java.util.function.ToDoubleFunction<Piece> speed = p -> p.tier.mineSpeed;
+        // Gold (speed 12) wins where it can harvest (needed tier 0)...
+        assertEquals(gold, d.bestTool(PieceKind.PICKAXE, 0, true, true, speed));
+        // ...but never blocks a capable tool: iron ore (1) -> stone is
+        // capable but slower than diamond (8 > 4), diamond ore (3)
+        // only diamond qualifies despite gold being fastest.
+        assertEquals(diamond, d.bestTool(PieceKind.PICKAXE, 1, true, true, speed));
+        assertEquals(diamond, d.bestTool(PieceKind.PICKAXE, 3, true, true, speed));
+        // Efficiency score can outrank gold: stone eff5 = 4+26=30 > 12.
+        assertEquals(stone, d.bestTool(PieceKind.PICKAXE, 0, true, true,
+                p -> p == stone ? 30 : p.tier.mineSpeed));
+        // Cooling-down / disabled / broken tools are skipped when asked.
+        gold.cooldown = 5;
+        assertEquals(diamond, d.bestTool(PieceKind.PICKAXE, 0, true, true, speed));
+        gold.cooldown = 0; gold.mode = ToolMode.MANUAL;
+        assertEquals(diamond, d.bestTool(PieceKind.PICKAXE, 0, true, true, speed));
+        assertEquals(gold, d.bestTool(PieceKind.PICKAXE, 0, false, true, speed));
+        // Nothing capable: highest harvest level returned for cancel path.
+        d.pieces.remove(diamond); d.pieces.remove(stone);
+        assertEquals(gold, d.bestTool(PieceKind.PICKAXE, 3, false, false, speed));
+    }
+
+    @Test void readyAutoSwordsStrongestFirst() {
+        BackpackData d = BackpackData.createStarter(1);
+        d.unlockFirstCells(54);
+        d.pieces.clear();
+        Piece wood = new Piece(1, PieceKind.SWORD);
+        wood.tier = ToolTier.WOOD; wood.inGrid = true; wood.x = 0; wood.y = 0;
+        Piece netherite = new Piece(2, PieceKind.SWORD);
+        netherite.tier = ToolTier.NETHERITE; netherite.inGrid = true;
+        netherite.x = 2; netherite.y = 0;
+        Piece manual = new Piece(3, PieceKind.SWORD);
+        manual.tier = ToolTier.DIAMOND; manual.inGrid = true;
+        manual.x = 4; manual.y = 0; manual.mode = ToolMode.MANUAL;
+        Piece cooling = new Piece(4, PieceKind.SWORD);
+        cooling.tier = ToolTier.DIAMOND; cooling.inGrid = true;
+        cooling.x = 6; cooling.y = 0; cooling.cooldown = 9;
+        d.pieces.addAll(List.of(wood, netherite, manual, cooling));
+        assertEquals(List.of(netherite, wood), d.readyAutoSwords(),
+                "weak sword must not consume the shared 10-tick hit window");
     }
 }

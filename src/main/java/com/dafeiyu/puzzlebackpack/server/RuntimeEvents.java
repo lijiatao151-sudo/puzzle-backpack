@@ -316,7 +316,7 @@ public class RuntimeEvents {
             if (!state.is(DIVISION_TAGS[i])) continue;
             if (first == null) first = DIVISION_KINDS[i];
             if (readyAutoToolKind(d, DIVISION_KINDS[i])
-                    || readyTool(d, DIVISION_KINDS[i]) != null)
+                    || readyTool(d, DIVISION_KINDS[i], 0) != null)
                 return DIVISION_KINDS[i];
         }
         return first;
@@ -330,26 +330,18 @@ public class RuntimeEvents {
         return false;
     }
 
-    private Piece readyTool(BackpackData d, PieceKind kind) {
-        Piece best = null;
-        for (Piece p : d.pieces) {
-            if (!p.inGrid) continue;
-            if (p.kind == kind && !p.broken() && p.cooldown <= 0 && p.mode != ToolMode.DISABLED) {
-                if (best == null || p.tier.ordinal() > best.tier.ordinal()) best = p;
-            }
-        }
-        return best;
+    /** Effective mining speed incl. Efficiency, the selection score. */
+    private static double miningScore(Piece p) {
+        int eff = PieceItems.enchantLevel(p, Enchantments.BLOCK_EFFICIENCY);
+        return p.tier.mineSpeed + (eff > 0 ? eff * eff + 1 : 0);
     }
 
-    private Piece anyTool(BackpackData d, PieceKind kind) {
-        Piece best = null;
-        for (Piece p : d.pieces) {
-            if (!p.inGrid) continue;
-            if (p.kind == kind && !p.broken() && p.mode != ToolMode.DISABLED) {
-                if (best == null || p.tier.ordinal() > best.tier.ordinal()) best = p;
-            }
-        }
-        return best;
+    private Piece readyTool(BackpackData d, PieceKind kind, int neededTier) {
+        return d.bestTool(kind, neededTier, false, true, RuntimeEvents::miningScore);
+    }
+
+    private Piece anyTool(BackpackData d, PieceKind kind, int neededTier) {
+        return d.bestTool(kind, neededTier, false, false, RuntimeEvents::miningScore);
     }
 
     @SubscribeEvent
@@ -361,7 +353,7 @@ public class RuntimeEvents {
         // exactly like the break itself will.
         PieceKind kind = requiredKind(e.getState(), d);
         if (kind == null) return;
-        Piece tool = readyTool(d, kind);
+        Piece tool = readyTool(d, kind, neededTier(e.getState()));
         if (tool != null) {
             int eff = PieceItems.enchantLevel(tool, Enchantments.BLOCK_EFFICIENCY);
             e.setNewSpeed(tool.tier.mineSpeed + (eff > 0 ? eff * eff + 1 : 0));
@@ -380,7 +372,7 @@ public class RuntimeEvents {
         int needed = state.is(BlockTags.NEEDS_DIAMOND_TOOL) ? 3
                 : state.is(BlockTags.NEEDS_IRON_TOOL) ? 2
                 : state.is(BlockTags.NEEDS_STONE_TOOL) ? 1 : 0;
-        Piece tool = anyTool(d, kind);
+        Piece tool = anyTool(d, kind, needed);
         e.setCanHarvest(tool != null && tool.tier.harvestLevel() >= needed);
     }
 
@@ -402,8 +394,8 @@ public class RuntimeEvents {
         }
         // Even on cooldown the tool is consumed/triggered, otherwise slow
         // hand-mining would bypass cooldown and durability entirely.
-        if (tool == null) tool = readyTool(d, kind);
-        if (tool == null) tool = anyTool(d, kind);
+        if (tool == null) tool = readyTool(d, kind, neededTier(e.getState()));
+        if (tool == null) tool = anyTool(d, kind, neededTier(e.getState()));
         // Strict division: without a usable tool of the right kind
         // (or with too low a tier) the block does not break at all.
         if (tool == null || tool.tier.harvestLevel() < neededTier(e.getState())) {
@@ -463,17 +455,13 @@ public class RuntimeEvents {
     }
 
     /** Ready AUTO tool of a kind, rotating among equals; null if none. */
-    private Piece readyAutoTool(ServerPlayer sp, BackpackData d, PieceKind kind) {
-        List<Piece> ready = new ArrayList<>();
-        for (Piece p : d.pieces)
-            if (p.inGrid && p.kind == kind && p.mode == ToolMode.AUTO && !p.broken()
-                    && p.cooldown <= 0) ready.add(p);
+    private Piece readyAutoTool(ServerPlayer sp, BackpackData d, PieceKind kind,
+            int neededTier) {
+        // Harvest-capable first, then fastest (gold beats stone on
+        // speed where it can harvest; see Core.bestTools).
+        java.util.List<Piece> ready = d.bestTools(kind, neededTier, true, true,
+                RuntimeEvents::miningScore);
         if (ready.isEmpty()) return null;
-        int bt = 0;
-        for (Piece p : ready) bt = Math.max(bt, p.tier.ordinal());
-        final int bestTier = bt;
-        ready.removeIf(p -> p.tier.ordinal() < bestTier);
-        ready.sort(Comparator.comparingInt(p -> p.id));
         String key = sp.getUUID() + ":" + kind;
         int last = miningCursor.getOrDefault(key, -1);
         Piece pick = ready.get(0);
@@ -504,11 +492,11 @@ public class RuntimeEvents {
         Mining current = activeMining.get(sp.getUUID());
         if (current != null && current.pos.equals(pos)) { e.setCanceled(true); return; }
         BackpackData d = PlayerData.get(sp);
-        Piece tool = readyAutoTool(sp, d, kind);
+        Piece tool = readyAutoTool(sp, d, kind, neededTier(state));
         if (tool == null) {
             // A ready MANUAL tool means the player hand-mines now; never
             // queue an AUTO dig behind their back.
-            Piece manual = readyTool(d, kind);
+            Piece manual = readyTool(d, kind, neededTier(state));
             if (manual != null && manual.mode == ToolMode.MANUAL) {
                 pendingMine.remove(sp.getUUID());
                 return;
@@ -559,7 +547,7 @@ public class RuntimeEvents {
                     && state.getDestroySpeed(sp.level(), pending.pos()) >= 0
                     && sp.distanceToSqr(pending.pos().getX() + 0.5,
                             pending.pos().getY() + 0.5, pending.pos().getZ() + 0.5) <= 36.0
-                    ? readyAutoTool(sp, d, pending.kind()) : null;
+                    ? readyAutoTool(sp, d, pending.kind(), neededTier(state)) : null;
             // The queued tool may have been swapped for a lower tier
             // while waiting: never dig what it cannot harvest.
             if (tool != null && tool.tier.harvestLevel() < neededTier(state)) tool = null;
@@ -759,9 +747,9 @@ public class RuntimeEvents {
         if (time % 2 == 0 && !sp.isSleeping()) {
             LivingEntity target = null;
             boolean searched = false;
-            for (Piece sword : grid) {
-                if (sword.kind != PieceKind.SWORD || sword.broken() || sword.cooldown > 0
-                        || sword.mode != ToolMode.AUTO) continue;
+            // Strongest first: hits on one target share a 10-tick
+            // window, a weak sword must not consume it first.
+            for (Piece sword : d.readyAutoSwords()) {
                 if (!searched) { target = findTarget(sp, d); searched = true; }
                 if (target == null) break;
                 if (!target.isAlive()) { target = findTarget(sp, d); if (target == null) break; }

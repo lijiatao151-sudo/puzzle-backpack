@@ -646,7 +646,10 @@ public final class Core {
                 case VITALITY -> !vitalityAtCap();
                 case KILLING -> level >= KILLING_MIN_LEVEL && killingStacks < 5;
                 case FRUGAL -> frugalPercent < 80;
-                // Cooldown floor is 4 ticks; beyond +300% loop speed is dead.
+                // Design cap (supplement): at +300% even the slowest
+                // 40-tick tool is at 10 ticks and each further +5% moves
+                // it by <0.2 tick, so the card leaves the pool there
+                // instead of diluting late-game offers forever.
                 case LOOP_SPEED, LOOP_SPEED_8 -> speedBonusPercent < 300;
                 // Repair is a dead card when nothing is damaged.
                 case REPAIR -> {
@@ -878,6 +881,74 @@ public final class Core {
             return true;
         }
 
+        /**
+         * Best mining tools of a kind: harvest-capable first, then by
+         * effective mining speed (score supplied by the MC layer so
+         * Efficiency counts), ties by tier then id. Selecting by tier
+         * ordinal alone made gold tools dead weight whenever a stone+
+         * tool existed (gold mineSpeed 12 beats even netherite 9, but
+         * its ordinal sits below stone), negating gold's fast/fragile
+         * niche; selecting by speed alone would send a gold pick at
+         * diamond ore it cannot harvest while a diamond pick waits.
+         * Returns the equally-best group (for round-robin), sorted by
+         * id; empty when no usable tool of the kind exists. When no
+         * candidate can harvest, the highest-harvest group is returned
+         * so callers keep their cancel / no-drop behaviour.
+         */
+        public List<Piece> bestTools(PieceKind kind, int neededTier,
+                boolean autoOnly, boolean readyOnly,
+                java.util.function.ToDoubleFunction<Piece> score) {
+            List<Piece> cand = new ArrayList<>();
+            for (Piece p : pieces) {
+                if (!p.inGrid || p.kind != kind || p.broken()
+                        || p.mode == ToolMode.DISABLED || p.tier == null) continue;
+                if (autoOnly && p.mode != ToolMode.AUTO) continue;
+                if (readyOnly && p.cooldown > 0) continue;
+                cand.add(p);
+            }
+            if (cand.isEmpty()) return cand;
+            List<Piece> capable = new ArrayList<>();
+            for (Piece p : cand) if (p.tier.harvestLevel() >= neededTier) capable.add(p);
+            if (!capable.isEmpty()) cand = capable;
+            else {
+                int bestHarvest = cand.stream().mapToInt(p -> p.tier.harvestLevel()).max().orElse(0);
+                cand.removeIf(p -> p.tier.harvestLevel() < bestHarvest);
+            }
+            double bestScore = cand.stream().mapToDouble(score).max().orElse(0);
+            cand.removeIf(p -> score.applyAsDouble(p) < bestScore - 1e-9);
+            int bestOrdinal = cand.stream().mapToInt(p -> p.tier.ordinal()).max().orElse(0);
+            cand.removeIf(p -> p.tier.ordinal() < bestOrdinal);
+            cand.sort(Comparator.comparingInt(p -> p.id));
+            return cand;
+        }
+
+        /** Single best mining tool, or null (see bestTools). */
+        public Piece bestTool(PieceKind kind, int neededTier,
+                boolean autoOnly, boolean readyOnly,
+                java.util.function.ToDoubleFunction<Piece> score) {
+            List<Piece> group = bestTools(kind, neededTier, autoOnly, readyOnly, score);
+            return group.isEmpty() ? null : group.get(0);
+        }
+
+        /**
+         * Ready AUTO swords, strongest first. Sword hits on one target
+         * share a 10-tick window, so grid order must not let a weak
+         * sword consume the window ahead of a stronger ready one
+         * (manual attacks already pick best damage).
+         */
+        public List<Piece> readyAutoSwords() {
+            Map<Long, Piece> occ = occupancyMap();
+            List<Piece> out = new ArrayList<>();
+            for (Piece p : pieces)
+                if (p.inGrid && p.kind == PieceKind.SWORD && !p.broken()
+                        && p.cooldown <= 0 && p.mode == ToolMode.AUTO) out.add(p);
+            out.sort(Comparator
+                    .comparingInt((Piece p) -> swordDamage(p, occ)).reversed()
+                    .thenComparingInt(p -> effectiveCooldown(p, occ))
+                    .thenComparingInt(p -> p.id));
+            return out;
+        }
+
         // ---------- Adjacency bonuses ----------
         /** Occupancy map built once per adjacency query instead of rescanning. */
         public Map<Long, Piece> occupancyMap() {
@@ -1003,7 +1074,12 @@ public final class Core {
             // Clamp: a corrupt -100% would divide by zero (cooldown = MAX).
             int speed = Math.max(0, Math.min(100000, speedBonusPercent));
             cd *= 100.0 / (100 + speed);     // loop speed +5/+8 stacks
-            return Math.max(4, (int) Math.ceil(cd));
+            // Round, not ceil: ceil made the first +5% card a no-op for
+            // every tool with base cooldown <= 20 ticks (9 of 24
+            // tier/kind combos, e.g. netherite sword 20 -> ceil(19.04)
+            // = 20) and +8% a no-op for the 12-tick netherite shovel.
+            // Rounding tracks the nominal percent at every base value.
+            return Math.max(4, (int) Math.round(cd));
         }
 
         public int swordDamage(Piece sword) { return swordDamage(sword, occupancyMap()); }
