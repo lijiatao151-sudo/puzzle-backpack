@@ -162,6 +162,18 @@ public final class OrbitClient {
         STRIKES.put(key, next);
     }
 
+    /** Is any tool of this player mid-strike/dig/return right now?
+     *  Drives hand-swing suppression (0.11.1): while a tool works,
+     *  the player's own arm stays still. */
+    public static boolean hasActiveStrike(UUID player) {
+        double tick = currentTick();
+        for (var e : STRIKES.entrySet())
+            if (e.getKey().player().equals(player)
+                    && !e.getValue().expired(tick))
+                return true;
+        return false;
+    }
+
     public static void reset() {
         ORBITS.clear();
         KNOWN.clear();

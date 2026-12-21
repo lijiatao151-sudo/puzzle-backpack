@@ -1800,6 +1800,30 @@ class CoreTest {
         assertFalse(Core.swordBlocksFist(ToolMode.DISABLED, true));
     }
 
+    @Test void handStaysStillWhileToolsWork() {
+        // Tool strike/dig running: hand still whatever the click is.
+        assertTrue(Core.suppressHandSwing(true, false));
+        assertTrue(Core.suppressHandSwing(true, true));
+        // Tool handles the click: hand still.
+        assertTrue(Core.suppressHandSwing(false, true));
+        // Genuine hand work: vanilla swing kept.
+        assertFalse(Core.suppressHandSwing(false, false));
+        // Block: AUTO flies/queues -> still; ready MANUAL hand-mines
+        // -> swing; unbreakable/wrong kind/no AUTO -> vanilla.
+        assertTrue(Core.toolHandlesBlockClick(true, true, true, false));
+        assertFalse(Core.toolHandlesBlockClick(true, true, true, true),
+                "ready MANUAL tool: player hand-mines, arm swings");
+        assertFalse(Core.toolHandlesBlockClick(true, false, true, false),
+                "unbreakable stays vanilla");
+        assertFalse(Core.toolHandlesBlockClick(false, true, true, false));
+        assertFalse(Core.toolHandlesBlockClick(true, true, false, false),
+                "no AUTO tool: hand mines");
+        // Entity: sword takes it / blocks fist -> still; no sword
+        // -> bare fists swing.
+        assertTrue(Core.toolHandlesEntityClick(true));
+        assertFalse(Core.toolHandlesEntityClick(false));
+    }
+
     @Test void displayDamageForPouchStacks() {
         assertEquals(0, Core.displayDamage(250, -1), "full / not damageable");
         assertEquals(0, Core.displayDamage(250, 250));

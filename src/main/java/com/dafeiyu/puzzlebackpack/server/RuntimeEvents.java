@@ -833,14 +833,15 @@ public class RuntimeEvents {
         // Advance the fixed-length dig; crack stage follows progress.
         // The tool itself is already knocking at the block under the
         // sustained strike packet -- no per-knock packet any more,
-        // just the sound/particles/swing every 6 ticks.
+        // just the sound/particles every 6 ticks. No sp.swing():
+        // the flying tool does the work, the player's arm must stay
+        // still for themselves and for onlookers (0.11.1).
         m.elapsed++;
         if (m.elapsed >= m.totalTicks) { finishMining(sp, m); return; }
         sp.level().destroyBlockProgress(sp.getId(), m.pos,
                 Core.crackStage(m.elapsed, m.totalTicks));
         if (Core.miningKnockDue(time, m.lastKnockTick)) {
             m.lastKnockTick = time;
-            sp.swing(InteractionHand.MAIN_HAND, true);
             sp.level().playSound(null, m.pos, state.getSoundType().getHitSound(),
                     SoundSource.BLOCKS, 0.6f, 1.0f);
             if (sp.level() instanceof ServerLevel sl) {

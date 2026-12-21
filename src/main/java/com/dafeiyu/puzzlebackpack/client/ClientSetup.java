@@ -22,6 +22,7 @@ import net.minecraftforge.client.event.RegisterKeyMappingsEvent;
 import net.minecraftforge.client.event.RenderGuiOverlayEvent;
 import net.minecraftforge.client.event.RenderLevelStageEvent;
 import net.minecraftforge.client.event.ScreenEvent;
+import net.minecraftforge.client.event.InputEvent;
 import net.minecraftforge.client.gui.overlay.VanillaGuiOverlay;
 import net.minecraftforge.common.MinecraftForge;
 import net.minecraftforge.event.TickEvent;
@@ -279,6 +280,64 @@ public final class ClientSetup {
         }
     }
 
+    // ---------- hand stays still while tools work (0.11.1) ----------
+    // Vanilla swings the arm (and sends the swing packet other
+    // players see) on attack click AND on every held-attack tick.
+    // When a grid tool handles the click -- AUTO fly-dig / queued
+    // dig, MANUAL or AUTO sword, fist blocked by a sword -- the
+    // flying tool does the work and the player's hand must not
+    // move. setSwingHand(false) skips both the local swing and
+    // the packet; genuine hand mining / bare fists keep vanilla.
+    @SubscribeEvent
+    public void onInteractionKey(InputEvent.InteractionKeyMappingTriggered e) {
+        if (!e.isAttack()) return;
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.player == null || mc.player.isCreative()
+                || mc.player.isSpectator()) return;
+        if (Core.suppressHandSwing(
+                OrbitClient.hasActiveStrike(mc.player.getUUID()),
+                toolHandlesAttack(mc)))
+            e.setSwingHand(false);
+    }
+
+    /** Would a grid tool handle this attack click/hold instead of
+     *  the hand? Mirrors the server: block -> AUTO tool flies or
+     *  queues (ready MANUAL tool = hand-mines, swing kept);
+     *  living entity -> sword takes it or blocks the fist. */
+    private static boolean toolHandlesAttack(Minecraft mc) {
+        BackpackData d = ClientData.get();
+        if (!d.initialized || mc.level == null || mc.hitResult == null)
+            return false;
+        if (mc.hitResult instanceof net.minecraft.world.phys.EntityHitResult ehr) {
+            if (!(ehr.getEntity() instanceof net.minecraft.world.entity.LivingEntity))
+                return false;
+            boolean hasSword = false;
+            for (Piece pc : d.pieces)
+                if (pc.inGrid && pc.kind == PieceKind.SWORD
+                        && Core.swordBlocksFist(pc.mode, pc.broken())) {
+                    hasSword = true; break;
+                }
+            return Core.toolHandlesEntityClick(hasSword);
+        }
+        if (mc.hitResult instanceof net.minecraft.world.phys.BlockHitResult bhr) {
+            var state = mc.level.getBlockState(bhr.getBlockPos());
+            PieceKind kind = requiredKind(d, state);
+            if (kind == null) return false;
+            int needed = neededTier(state);
+            boolean hasAuto = false;
+            for (Piece pc : d.pieces)
+                if (pc.inGrid && pc.kind == kind && pc.mode == ToolMode.AUTO
+                        && !pc.broken() && pc.tier != null
+                        && pc.tier.harvestLevel() >= needed) {
+                    hasAuto = true; break;
+                }
+            return Core.toolHandlesBlockClick(true,
+                    state.getDestroySpeed(mc.level, bhr.getBlockPos()) >= 0,
+                    hasAuto, handTool(d, kind, needed) != null);
+        }
+        return false;
+    }
+
     @SubscribeEvent
     public void onClientTick(TickEvent.ClientTickEvent e) {
         Minecraft mc = Minecraft.getInstance();
@@ -294,6 +353,20 @@ public final class ClientSetup {
                 drainSwapClicks(mc);
             }
             return;
+        }
+        // Belt and braces: clear any swing state that still got in
+        // (stray animate packet, swing started the tick before the
+        // strike packet arrived) while a tool is working or the
+        // held attack is tool-handled, so neither first person nor
+        // the player model arm moves.
+        if (!mc.player.isCreative() && !mc.player.isSpectator()
+                && Core.suppressHandSwing(
+                        OrbitClient.hasActiveStrike(mc.player.getUUID()),
+                        mc.options.keyAttack.isDown() && toolHandlesAttack(mc))) {
+            mc.player.swinging = false;
+            mc.player.swingTime = 0;
+            mc.player.attackAnim = 0.0f;
+            mc.player.oAttackAnim = 0.0f;
         }
         if (!mc.isPaused()) ClientData.tickLocal();
         // Action-bar nudge when a new upgrade becomes pending; queued

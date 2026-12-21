@@ -416,6 +416,38 @@ public final class Core {
     }
 
     /**
+     * Should the player's own arm stay still (0.11.1, user: the
+     * tools do the work, my hand must not move)? True while a tool
+     * strike/dig animation is running, or when the click/hold being
+     * processed will be handled by a grid tool (AUTO fly-dig or its
+     * cooldown queue, MANUAL/AUTO sword, fist blocked by a sword)
+     * instead of the vanilla hand. Genuine hand mining / bare-fist
+     * attacks (no usable grid tool) keep the vanilla swing.
+     */
+    public static boolean suppressHandSwing(boolean toolStrikeActive,
+            boolean toolHandlesClick) {
+        return toolStrikeActive || toolHandlesClick;
+    }
+
+    /** Block click: an AUTO tool of the required kind will fly (or
+     *  queue while cooling down) unless a ready MANUAL tool means
+     *  the player hand-mines. Unbreakable / wrong-kind blocks stay
+     *  vanilla, hand swing included. */
+    public static boolean toolHandlesBlockClick(boolean kindMatches,
+            boolean breakable, boolean hasAutoCapable,
+            boolean readyManualHandMines) {
+        return kindMatches && breakable && hasAutoCapable
+                && !readyManualHandMines;
+    }
+
+    /** Entity click: a grid sword takes the hit (MANUAL ready) or
+     *  blocks the fist (strict division); either way the hand must
+     *  not swing. No sword at all = bare fists, vanilla swing. */
+    public static boolean toolHandlesEntityClick(boolean hasBlockingSword) {
+        return hasBlockingSword;
+    }
+
+    /**
      * Damage value to render for a pouch stack whose remaining
      * durability is stored separately: -1 (not damageable / full)
      * renders undamaged, 0 remaining renders a fully worn bar.
