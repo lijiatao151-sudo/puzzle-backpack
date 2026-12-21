@@ -1450,4 +1450,84 @@ class CoreTest {
         assertTrue(atFive.contains(PuzzleShape.L4), "L4 appears at 5 cells: " + atFive);
         assertTrue(atSix.contains(PuzzleShape.L4), "L4 appears at 6 cells: " + atSix);
     }
+
+    @Test void levelUpPreIssuesOfferForClientSync() {
+        // 自迭代第2批: sync strips offerSeed, so the group must be
+        // issued server-side at level-up or the client invents its own.
+        BackpackData d = BackpackData.createStarter(424242);
+        assertNull(d.issuedOffer);
+        assertEquals(1, d.addExperienceFromOrb(20));
+        assertEquals(1, d.pendingUpgrades);
+        assertNotNull(d.issuedOffer, "offer pre-issued on level-up");
+        assertEquals(3, d.issuedOffer.size());
+        assertEquals(d.offerCount, d.issuedOfferCount);
+        assertEquals(d.issuedOffer, d.upgradeChoices());
+        // A seedless client mirror with the issued snapshot honours it.
+        BackpackData client = BackpackData.createStarter(0);
+        client.level = d.level; client.pendingUpgrades = 1;
+        client.offerCount = d.offerCount;
+        client.issuedOffer = new java.util.ArrayList<>(d.issuedOffer);
+        client.issuedOfferCount = d.issuedOfferCount;
+        assertEquals(d.issuedOffer, client.upgradeChoices());
+    }
+
+    @Test void staleExpansionOfferRefusedWhenTrayFillsBoard() {
+        BackpackData d = BackpackData.createStarter(7);
+        d.pendingUpgrades = 1;
+        d.issuedOffer = new java.util.ArrayList<>(List.of(
+                UpgradeCard.BACKPACK, UpgradeCard.BLADE, UpgradeCard.MINER));
+        d.issuedOfferCount = d.offerCount;
+        // Tray puzzle pieces claim every remaining cell after issue.
+        d.unlockFirstCells(50);
+        Piece tray = new Piece(d.allocPieceId(), PieceKind.PUZZLE);
+        tray.setPuzzleShape(PuzzleShape.T4);
+        d.pieces.add(tray);
+        assertEquals(0, d.nextStageGain());
+        assertFalse(d.chooseUpgrade(UpgradeCard.BACKPACK),
+                "0-cell expansion must not eat the pending upgrade");
+        assertEquals(1, d.pendingUpgrades);
+        assertTrue(d.chooseUpgrade(UpgradeCard.BLADE),
+                "other cards in the same offer still work");
+        assertEquals(0, d.pendingUpgrades);
+    }
+
+    @Test void rerollExclusionCountsOnlyCardsStillInPool() {
+        // Excluded group contains cards that have left the pool
+        // (expansion full, vitality capped): the remaining excluded
+        // card must still be excluded from the next offer.
+        for (long seed = 0; seed < 200; seed++) {
+            BackpackData d = BackpackData.createStarter(seed);
+            d.unlockFirstCells(54);
+            d.vitality = 20;
+            d.pendingUpgrades = 1;
+            d.rerollExcluded = new java.util.ArrayList<>(List.of(
+                    UpgradeCard.BACKPACK, UpgradeCard.VITALITY, UpgradeCard.BLADE));
+            assertFalse(d.upgradeChoices().contains(UpgradeCard.BLADE),
+                    "seed " + seed + ": BLADE stays excluded");
+        }
+    }
+
+    @Test void repairCardGridToolsOnly() {
+        BackpackData d = BackpackData.createStarter(3);
+        Piece stranded = new Piece(990, PieceKind.SWORD);
+        stranded.inGrid = false;
+        stranded.durability = 1;
+        d.pieces.add(stranded);
+        for (int i = 0; i < 100; i++) {
+            d.offerCount = i;
+            d.issuedOffer = null;
+            assertFalse(d.upgradeChoices().contains(UpgradeCard.REPAIR),
+                    "stranded-only damage does not offer REPAIR");
+        }
+        Piece grid = d.gridPieces().stream().filter(Piece::isTool)
+                .findFirst().orElseThrow();
+        grid.durability = 1;
+        d.pendingUpgrades = 1;
+        d.issuedOffer = new java.util.ArrayList<>(List.of(UpgradeCard.REPAIR));
+        d.issuedOfferCount = d.offerCount;
+        assertTrue(d.chooseUpgrade(UpgradeCard.REPAIR));
+        assertEquals(grid.maxDurability, grid.durability);
+        assertEquals(1, stranded.durability,
+                "stranded tool not repaired, as card text states");
+    }
 }

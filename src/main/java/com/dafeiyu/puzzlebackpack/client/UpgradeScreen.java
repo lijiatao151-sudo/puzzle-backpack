@@ -40,7 +40,13 @@ public class UpgradeScreen extends Screen {
     private int snapshotOffer = -1;
 
     private List<UpgradeCard> choices(BackpackData d) {
-        if (snapshot == null || d.offerCount != snapshotOffer) {
+        // Refresh on a new offerCount AND when the server-issued
+        // snapshot differs from what is on screen (e.g. the first
+        // group was generated client-side before the server issued
+        // its own): keying on offerCount alone kept showing the
+        // wrong cards after a rejected click (自迭代第2批).
+        if (snapshot == null || d.offerCount != snapshotOffer
+                || (d.issuedOffer != null && !d.issuedOffer.equals(snapshot))) {
             snapshot = d.upgradeChoices();
             snapshotOffer = d.offerCount;
         }
@@ -76,6 +82,8 @@ public class UpgradeScreen extends Screen {
         if (d.pendingUpgrades <= 0) { onClose(); return; }
         if (choiceSent && (d.pendingUpgrades != pendingWhenSent
                 || d.offerCount != offerWhenSent
+                || (d.issuedOffer != null && snapshot != null
+                        && !d.issuedOffer.equals(snapshot))
                 || System.currentTimeMillis() - choiceSentAtMs > 2000))
             choiceSent = false;
         // Scale the whole layout down on small windows / high GUI scale
@@ -186,12 +194,17 @@ public class UpgradeScreen extends Screen {
                     case BLADE -> "+" + d.bladeBonus;
                     case MINER -> "+" + d.minerBonus;
                     case HARVEST -> "+" + d.harvestBonus;
-                    case FRUGAL -> "-" + d.frugalPercent + "%";
+                    case FRUGAL -> d.frugalPercent + "%"; // save chance, as desc/short state
                     case KILLING -> d.killingStacks + "/5";
                     default -> null;
                 };
                 if (current != null)
                     tooltip.add(Component.translatable("card.puzzlebackpack.current", current));
+                if (card == UpgradeCard.BACKPACK)
+                    // Exact cells this pick grants right now (level /
+                    // remaining / tail rule), not just the 4-6 range.
+                    tooltip.add(Component.translatable(
+                            "card.puzzlebackpack.current_cells", d.nextStageGain()));
             }
         }
 

@@ -476,4 +476,21 @@ class DataNbtTest {
         assertEquals("", d.pieces.get(cases.length + 2).itemId,
                 "T4 must not collapse into a 2-cell item");
     }
+
+    @Test void readIssuesOfferWhenPendingButNoSnapshot() {
+        // 自迭代第2批: legacy save with pending upgrades and no
+        // OfferCards must issue server-side on load (client has no seed).
+        BackpackData d = BackpackData.createStarter(987654);
+        d.level = 3;
+        d.pendingUpgrades = 1;
+        d.issuedOffer = null;
+        CompoundTag t = DataNbt.write(d);
+        assertFalse(t.contains("OfferCards"));
+        BackpackData e = DataNbt.read(t);
+        assertNotNull(e.issuedOffer, "offer issued on load");
+        assertEquals(3, e.issuedOffer.size());
+        assertEquals(e.offerCount, e.issuedOfferCount);
+        // And the sync packet now carries the issued group.
+        assertTrue(DataNbt.writeForSync(e).contains("OfferCards"));
+    }
 }

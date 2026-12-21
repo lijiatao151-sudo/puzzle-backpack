@@ -437,6 +437,11 @@ public final class DataNbt {
             // capped to 1 by maxStackOf above.
             if (d.pouch[i].count <= 0 || d.pouch[i].itemId.isEmpty()) d.pouch[i].clear();
         }
+        // A save with pending upgrades but no issued offer (levelled
+        // before pre-issue existed, or the snapshot was lost) must
+        // issue server-side now: the client mirror never sees
+        // offerSeed and would otherwise invent a different group.
+        d.ensureOfferIssued();
         return d;
     }
 }

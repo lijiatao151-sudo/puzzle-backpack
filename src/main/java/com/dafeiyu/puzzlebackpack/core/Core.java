@@ -903,6 +903,11 @@ public final class Core {
             // orb must not bank an astronomical xp balance.
             long cap = Math.min(1000000L, (long) xpForNextLevel() - 1);
             xp = (int) Math.max(0, Math.min(total, cap));
+            // Issue the offer NOW, server-side: the sync packet strips
+            // offerSeed, so a client that has to generate the group
+            // itself (seed 0) shows different cards than the server
+            // honours and its first clicks get rejected (自迭代第2批).
+            if (gained > 0) ensureOfferIssued();
             return gained;
         }
 
@@ -921,13 +926,33 @@ public final class Core {
                 case LOOP_SPEED, LOOP_SPEED_8 -> speedBonusPercent < 300;
                 // Repair is a dead card when nothing is damaged.
                 case REPAIR -> {
+                    // Card text says grid tools; a damaged stranded
+                    // legacy piece alone must not put it in the pool.
                     boolean damaged = false;
                     for (Piece pc : pieces)
-                        if (pc.isTool() && pc.durability < pc.maxDurability) { damaged = true; break; }
+                        if (pc.inGrid && pc.isTool()
+                                && pc.durability < pc.maxDurability) { damaged = true; break; }
                     yield damaged;
                 }
                 default -> true;
             };
+        }
+
+        /**
+         * Pre-issue the pending offer if none is issued for the current
+         * offerCount, so the snapshot synced to the client (which never
+         * sees offerSeed) is exactly the group the server will honour.
+         * Called on level-up and on save load; choose/reroll already
+         * pre-issue the next group themselves.
+         */
+        public void ensureOfferIssued() {
+            if (pendingUpgrades <= 0) return;
+            if (issuedOffer != null && issuedOfferCount == offerCount
+                    && !issuedOffer.isEmpty() && issuedOffer.size() <= 3
+                    && !issuedOffer.contains(null))
+                return;
+            issuedOffer = null; // stale/corrupt snapshot: regenerate
+            upgradeChoices();
         }
 
         public List<UpgradeCard> upgradeChoices() {
@@ -937,9 +962,14 @@ public final class Core {
                 return new ArrayList<>(issuedOffer);
             List<UpgradeCard> pool = new ArrayList<>();
             for (UpgradeCard c : UpgradeCard.values()) if (cardAvailable(c)) pool.add(c);
-            if (rerollExcluded != null && rerollExcluded.size() <= UpgradeCard.values().length
-                    && pool.size() - rerollExcluded.size() >= 3)
-                pool.removeAll(rerollExcluded);
+            // Only excluded cards still in the pool shrink it; counting
+            // the whole exclusion list dropped the exclusion entirely
+            // when some excluded card had since left the pool, letting
+            // a reroll repeat cards it promised to replace.
+            if (rerollExcluded != null && rerollExcluded.size() <= UpgradeCard.values().length) {
+                long inPool = rerollExcluded.stream().filter(pool::contains).count();
+                if (pool.size() - inPool >= 3) pool.removeAll(rerollExcluded);
+            }
             rerollExcluded = null;
             Random rng = new Random(offerSeed * 31L + offerCount * 1000003L + level);
             // Weighted sampling without replacement (Efraimidis-Spirakis keys).
@@ -1079,6 +1109,14 @@ public final class Core {
             if (card == null || pendingUpgrades <= 0) return false;
             List<UpgradeCard> offer = upgradeChoices();
             if (!offer.contains(card)) return false;
+            // Stale expansion offer: the tray filled up with puzzle
+            // pieces after the offer was issued, so the grant would be
+            // 0 cells and the pending upgrade would be eaten for
+            // literally nothing (every other dead card at least pays
+            // its bonus material). Refuse without consuming; the
+            // player picks another card or rerolls (自迭代第2批).
+            if (card == UpgradeCard.BACKPACK && nextStageGain() <= 0)
+                return false;
             pendingUpgrades--;
             noteOfferLeft(offer);
             issuedOffer = null;
@@ -1130,7 +1168,10 @@ public final class Core {
                     grantBonus(Material.BONE, "minecraft:bone", 8);
                 }
                 case REPAIR -> {
-                    for (Piece p : pieces) if (p.isTool()) p.durability = p.maxDurability;
+                    // Grid tools only, as the card text states (pouch /
+                    // stranded tools are not repaired).
+                    for (Piece p : pieces)
+                        if (p.inGrid && p.isTool()) p.durability = p.maxDurability;
                     grantBonus(Material.IRON, "minecraft:iron_ingot", 2);
                 }
                 case BLADE -> {

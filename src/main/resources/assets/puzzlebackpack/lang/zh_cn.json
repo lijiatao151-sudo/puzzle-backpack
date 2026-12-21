@@ -1,11 +1,12 @@
 {
   "card.puzzlebackpack.backpack": "背包扩展",
-  "card.puzzlebackpack.backpack.desc": "获得多块不同形状的拼图块进托盘，总格数随等级提升（共4-6格，剩尾格时一次给满），拖到未解锁格解锁",
+  "card.puzzlebackpack.backpack.desc": "获得多块不同形状的拼图块进托盘，总格数随等级提升（共4-6格，剩余不足或剩尾格时一次给满剩余），拖到未解锁格解锁",
   "card.puzzlebackpack.backpack.short": "多块拼图 · 拖放解锁",
   "card.puzzlebackpack.blade": "利刃",
   "card.puzzlebackpack.blade.desc": "剑伤害 +2，可叠加（新卡）；附带：铁锭×4",
   "card.puzzlebackpack.blade.short": "剑伤害 +2",
   "card.puzzlebackpack.current": "当前 %s",
+  "card.puzzlebackpack.current_cells": "本次 +%s 格",
   "card.puzzlebackpack.frugal": "巧手",
   "card.puzzlebackpack.frugal.desc": "工具耐久消耗时20%%概率免除，可叠加，免除概率最多80%%（新卡）；附带：骨头×8",
   "card.puzzlebackpack.frugal.short": "耐久免耗 +20%%",
