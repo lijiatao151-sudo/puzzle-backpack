@@ -619,4 +619,41 @@ class DataNbtTest {
         Piece p = DataNbt.read(t).pieces.get(0);
         assertEquals(-1, p.x); assertEquals(-1, p.y);
     }
+
+    /** 100条#73: 500-piece save/load + tick stays fast and intact. */
+    @Test void stressFiveHundredPieces() {
+        BackpackData d = BackpackData.createStarter(9);
+        for (int i = 0; i < 500; i++) {
+            Piece p = new Piece(d.allocPieceId(), PieceKind.MATERIAL);
+            p.itemId = "minecraft:coal"; p.count = 64;
+            d.pieces.add(p);
+        }
+        long t0 = System.nanoTime();
+        BackpackData e = DataNbt.read(DataNbt.write(d));
+        for (int i = 0; i < 100; i++) e.tickCooldowns();
+        long ms = (System.nanoTime() - t0) / 1_000_000;
+        assertTrue(e.pieces.size() >= 500, "pieces survive: " + e.pieces.size());
+        assertTrue(ms < 5000, "500-piece round-trip+100 ticks took " + ms + "ms");
+    }
+
+    /** 100条#82: randomized round-trip keeps core fields. */
+    @Test void randomizedRoundTrip() {
+        java.util.Random r = new java.util.Random(42);
+        for (int trial = 0; trial < 50; trial++) {
+            BackpackData d = BackpackData.createStarter(r.nextLong());
+            d.level = 1 + r.nextInt(50);
+            d.xp = r.nextInt(200);
+            d.speedBonusPercent = r.nextInt(200);
+            d.magnetStacks = r.nextInt(6);
+            d.swiftStacks = r.nextInt(6);
+            d.pouchAdd("minecraft:gold_ingot", r.nextInt(64), 64);
+            BackpackData e = DataNbt.read(DataNbt.write(d));
+            assertEquals(d.level, e.level);
+            assertEquals(d.speedBonusPercent, e.speedBonusPercent);
+            assertEquals(d.magnetStacks, e.magnetStacks);
+            assertEquals(d.swiftStacks, e.swiftStacks);
+            assertEquals(d.pouchCount("minecraft:gold_ingot"),
+                    e.pouchCount("minecraft:gold_ingot"));
+        }
+    }
 }

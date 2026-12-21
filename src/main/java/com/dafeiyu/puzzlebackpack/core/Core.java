@@ -1361,7 +1361,7 @@ public final class Core {
             pool.sort(Comparator.comparingDouble(keys::get));
             List<UpgradeCard> out = new ArrayList<>();
             // Supplement pity: two offers without expansion guarantee it next.
-            if (choicesSinceExpansion >= 2 && cardAvailable(UpgradeCard.BACKPACK))
+            if (choicesSinceExpansion >= Math.max(1, pityThreshold) && cardAvailable(UpgradeCard.BACKPACK))
                 out.add(UpgradeCard.BACKPACK);
             for (UpgradeCard c : pool) {
                 if (out.size() >= 3) break;
@@ -1589,13 +1589,19 @@ public final class Core {
             return true;
         }
 
-        /** Reroll: 2 gold ingots from the pouch, all three cards replaced. */
+        /** Reroll cost in gold ingots; server layer syncs this from
+         *  ModConfig before handling actions (default = video 2). */
+        public transient int rerollGoldCost = 2;
+        public transient int pityThreshold = 2;
+
+        /** Reroll: gold ingots from the pouch, all three cards replaced. */
         public boolean reroll() {
+            int cost = Math.max(0, rerollGoldCost);
             if (pendingUpgrades <= 0) return false;
-            if (pouchCount("minecraft:gold_ingot") < 2) return false;
+            if (pouchCount("minecraft:gold_ingot") < cost) return false;
             List<UpgradeCard> previous = upgradeChoices();
             noteOfferLeft(previous);
-            pouchConsume("minecraft:gold_ingot", 2);
+            pouchConsume("minecraft:gold_ingot", cost);
             rerollExcluded = previous;
             issuedOffer = null;
             offerCount++;

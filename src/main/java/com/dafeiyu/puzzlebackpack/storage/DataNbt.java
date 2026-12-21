@@ -135,6 +135,8 @@ public final class DataNbt {
         t.putInt("Frugal", d.frugalPercent);
         t.putInt("Killing", d.killingStacks);
         t.putInt("Magnet", d.magnetStacks);
+        t.putInt("RerollCost", d.rerollGoldCost);
+        t.putInt("Pity", d.pityThreshold);
         t.putInt("Swift", d.swiftStacks);
         t.putInt("TargetMask", d.autoTargetMask);
         t.putBoolean("BuildingMode", d.buildingMode);
@@ -324,6 +326,10 @@ public final class DataNbt {
         d.frugalPercent = Math.max(0, Math.min(80, t.getInt("Frugal")));
         d.killingStacks = Math.max(0, Math.min(5, t.getInt("Killing")));
         d.magnetStacks = Math.max(0, Math.min(5, t.getInt("Magnet")));
+        d.rerollGoldCost = t.contains("RerollCost")
+                ? Math.max(0, Math.min(64, t.getInt("RerollCost"))) : 2;
+        d.pityThreshold = t.contains("Pity")
+                ? Math.max(1, Math.min(20, t.getInt("Pity"))) : 2;
         d.swiftStacks = Math.max(0, Math.min(5, t.getInt("Swift")));
         int rawMask = t.contains("TargetMask") ? t.getInt("TargetMask") : Core.DEFAULT_TARGET_MASK;
         // Corrupt all-bits mask must not enable attacking players.

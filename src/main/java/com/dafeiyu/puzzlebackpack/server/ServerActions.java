@@ -214,6 +214,8 @@ public final class ServerActions {
             return;
         }
         BackpackData d = PlayerData.get(player);
+        d.rerollGoldCost = com.dafeiyu.puzzlebackpack.ModConfig.rerollGoldCost();
+        d.pityThreshold = com.dafeiyu.puzzlebackpack.ModConfig.pityThreshold();
         // Rate-limit first, including rejected packets, so floods cannot
         // force full-NBT sync replies.
         if (p.action != ModNetwork.Action.REQUEST_SYNC) {

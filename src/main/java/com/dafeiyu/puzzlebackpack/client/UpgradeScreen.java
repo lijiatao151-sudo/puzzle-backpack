@@ -190,7 +190,7 @@ public class UpgradeScreen extends Screen {
         // Reroll bar: gold ingot x2 + label, dark like the frame.
         int gold = d.pouchCount("minecraft:gold_ingot");
         int rw = UiLayout.UP_REROLL_W, rx = cxMid - rw / 2, ry = y + UiLayout.UP_REROLL_Y;
-        boolean canReroll = gold >= 2 && d.pendingUpgrades > 0;
+        boolean canReroll = gold >= d.rerollGoldCost && d.pendingUpgrades > 0;
         boolean hoverReroll = mouseX >= rx && mouseX < rx + rw
                 && mouseY >= ry && mouseY < ry + UiLayout.UP_REROLL_H;
         g.fillGradient(rx, ry, rx + rw, ry + UiLayout.UP_REROLL_H,
@@ -199,11 +199,11 @@ public class UpgradeScreen extends Screen {
                 hoverReroll && canReroll ? 0xFFFFD75E : 0xFF8A8A96);
         // Shortage shown on the bar itself, not only in the tooltip
         // (100条#42): how much gold is missing and where it lives.
-        Component reroll = gold >= 2
+        Component reroll = gold >= d.rerollGoldCost
                 ? Component.literal("\u00d72 ").append(
                         Component.translatable("screen.puzzlebackpack.reroll"))
                 : Component.translatable(
-                        "screen.puzzlebackpack.reroll_need", 2 - gold);
+                        "screen.puzzlebackpack.reroll_need", d.rerollGoldCost - gold);
         int textW = Math.min(font.width(reroll), rw - 44);
         int iconX = cxMid - (textW + 22) / 2;
         g.renderItem(new ItemStack(Items.GOLD_INGOT), iconX, ry + 3);
