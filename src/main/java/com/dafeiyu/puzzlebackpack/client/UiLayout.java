@@ -56,6 +56,46 @@ public final class UiLayout {
     public static final int TRAY_BASE = 0xFF2E2E2E;
     public static final int TEXT = 0xFF3F3F3F;
     public static final int TEXT_LIGHT = 0xFFFFFFFF;
+    /** Muted-but-readable text on PANEL (contrast >= 4.5, batch 4). */
+    public static final int TEXT_DIM = 0xFF4A4A4A;
+    public static final int TEXT_ALERT = 0xFF8E2418;
+    public static final int TEXT_OK = 0xFF1B5E20;
+    /** Target toggle buttons: dark enough for white labels. */
+    public static final int TARGET_ON = 0xFF3E7A34;
+    public static final int TARGET_OFF = 0xFF6E6E6E;
+
+    /**
+     * Whole-screen fit scale for small windows / high GUI scale:
+     * 1.0 when the layout fits, otherwise shrink so it never clips
+     * off-screen (the upgrade screen already did this; the main
+     * 290x248 screen did not and lost its right/bottom edges).
+     */
+    public static float fitScale(int screenW, int screenH, int needW, int needH) {
+        return Math.min(1.0f, Math.min((float) screenW / needW, (float) screenH / needH));
+    }
+
+    /** Square tray-shape cell size: shapes keep true proportions. */
+    public static int trayCellSize(int maxCx, int maxCy) {
+        return Math.max(1, Math.min(11, Math.min(
+                (TRAY_ENTRY_W - 4) / (maxCx + 1),
+                (TRAY_ENTRY_H - 2) / (maxCy + 1))));
+    }
+
+    /** Icon anchor (cell units) at the centroid of occupied cells,
+     *  so L/T shapes do not centre the icon on an empty bbox corner. */
+    public static double[] iconAnchor(java.util.List<int[]> cells) {
+        double sx = 0, sy = 0;
+        for (int[] c : cells) { sx += c[0] + 0.5; sy += c[1] + 0.5; }
+        int n = Math.max(1, cells.size());
+        return new double[]{sx / n, sy / n};
+    }
+
+    /** HUD durability %: a tool with durability left never reads 0%. */
+    public static int durabilityPercent(int durability, int maxDurability) {
+        if (maxDurability <= 0 || durability <= 0) return 0;
+        return Math.max(1, Math.min(100,
+                Math.round(100f * durability / maxDurability)));
+    }
 
     /** Translucent shape colours (video): sword blue, axe orange, pickaxe green, shovel yellow. */
     public static int pieceColor(com.dafeiyu.puzzlebackpack.core.Core.PieceKind kind) {
@@ -64,9 +104,11 @@ public final class UiLayout {
             case AXE -> 0xB0E08A2E;
             case PICKAXE -> 0xB04CAF50;
             case SHOVEL -> 0xB0E3C93C;
-            case FOOD -> 0xB07BA23F;
-            case GEAR -> 0xB08A8D93;
-            case HOURGLASS -> 0xB0D9B44A;
+            // Food was pickaxe-green and gear was slot-bg grey
+            // (invisible shape); muted red / dark slate read apart.
+            case FOOD -> 0xB09E3B38;
+            case GEAR -> 0xB0444A52;
+            case HOURGLASS -> 0xB09A6A33; // sand brown: was shovel-yellow
             case MATERIAL -> 0xB06C5B7B;
             case MIRROR -> 0xB09B59D0;
             case PUZZLE -> 0xFF35B6D9; // cyan like the video frame

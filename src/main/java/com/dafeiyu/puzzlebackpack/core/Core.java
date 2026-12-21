@@ -58,9 +58,13 @@ public final class Core {
     }
 
     public enum Rarity {
-        COMMON(0xFF9A9A9A), UNCOMMON(0xFF4CAF50), RARE(0xFF3D7BD6), EPIC(0xFF9B59D0);
+        // color = bright bar/outline; textColor = darker variant that
+        // stays readable on the light upgrade card (batch 4 contrast).
+        COMMON(0xFF9A9A9A, 0xFF555555), UNCOMMON(0xFF4CAF50, 0xFF1B5E20),
+        RARE(0xFF3D7BD6, 0xFF1E5AA8), EPIC(0xFF9B59D0, 0xFF7B2CBF);
         public final int color;
-        Rarity(int color) { this.color = color; }
+        public final int textColor;
+        Rarity(int color, int textColor) { this.color = color; this.textColor = textColor; }
     }
 
     public enum ToolTier {

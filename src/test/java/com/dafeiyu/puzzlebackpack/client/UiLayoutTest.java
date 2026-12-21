@@ -1,10 +1,13 @@
 package com.dafeiyu.puzzlebackpack.client;
 
+import com.dafeiyu.puzzlebackpack.core.Core;
 import com.dafeiyu.puzzlebackpack.core.Core.PieceKind;
+import com.dafeiyu.puzzlebackpack.core.Core.PuzzleShape;
+import com.dafeiyu.puzzlebackpack.core.Core.Rarity;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
-/** Layout invariants locked by the round-2001-3000 audit (batch 3). */
+/** Layout invariants locked by the batch 3/4 UI audits. */
 class UiLayoutTest {
 
     private static boolean overlaps(int[] a, int[] b) {
@@ -116,6 +119,99 @@ class UiLayoutTest {
             }
             assertEquals(count(e.getValue(), "%s"), count(zh.get(e.getKey()), "%s"),
                     e.getKey());
+        }
+    }
+
+    /** Batch 4: small windows shrink the layout instead of clipping. */
+    @Test void fitScaleShrinksOnlyWhenNeeded() {
+        assertEquals(1.0f, UiLayout.fitScale(854, 480, 298, 256));
+        assertEquals(1.0f, UiLayout.fitScale(298, 256, 298, 256));
+        assertTrue(UiLayout.fitScale(341, 192, 298, 256) < 0.76f);
+        assertTrue(UiLayout.fitScale(320, 240, 380, 216) < 0.85f);
+        for (int[] w : new int[][]{{320,240},{341,192},{240,135},{480,270}}) {
+            float f = UiLayout.fitScale(w[0], w[1], 298, 256);
+            assertTrue(290 * f <= w[0] && 248 * f <= w[1]);
+        }
+    }
+
+    /** Batch 4: tray shapes draw with square cells, centred, in-entry. */
+    @Test void trayShapesUseSquareCells() {
+        for (PuzzleShape shape : PuzzleShape.values())
+            for (int rot = 0; rot < 4; rot++) {
+                var piece = new Core.Piece(1, PieceKind.PUZZLE);
+                piece.setPuzzleShape(shape);
+                var cells = piece.cellsAt(rot);
+                int maxCx = 0, maxCy = 0;
+                for (int[] c : cells) {
+                    maxCx = Math.max(maxCx, c[0]);
+                    maxCy = Math.max(maxCy, c[1]);
+                }
+                int cell = UiLayout.trayCellSize(maxCx, maxCy);
+                assertTrue((maxCx + 1) * cell <= UiLayout.TRAY_ENTRY_W - 2, shape + "/" + rot);
+                assertTrue((maxCy + 1) * cell <= UiLayout.TRAY_ENTRY_H - 1, shape + "/" + rot);
+                assertTrue(cell >= 6, shape + "/" + rot);
+            }
+    }
+
+    /** Batch 4: icon anchor is the occupied-cell centroid. */
+    @Test void iconAnchorIsCentroid() {
+        double[] single = UiLayout.iconAnchor(java.util.List.of(new int[]{0, 0}));
+        assertEquals(0.5, single[0], 1e-9); assertEquals(0.5, single[1], 1e-9);
+        double[] l3 = UiLayout.iconAnchor(Core.shapeCells(PuzzleShape.L3));
+        // L3 cells (0,0)(0,1)(1,1): centroid leans to the occupied corner
+        assertTrue(l3[0] < 1.0 && l3[1] > 0.5);
+    }
+
+    /** Batch 4: HUD durability never reads 0% while usable. */
+    @Test void durabilityPercentNeverZeroWhileUsable() {
+        assertEquals(0, UiLayout.durabilityPercent(0, 2031));
+        assertEquals(1, UiLayout.durabilityPercent(1, 2031));
+        assertEquals(50, UiLayout.durabilityPercent(125, 250));
+        assertEquals(100, UiLayout.durabilityPercent(250, 250));
+        assertEquals(0, UiLayout.durabilityPercent(10, 0));
+    }
+
+    private static double luminance(int argb) {
+        double[] lin = new double[3];
+        for (int i = 0; i < 3; i++) {
+            double c = ((argb >> (16 - 8 * i)) & 0xFF) / 255.0;
+            lin[i] = c <= 0.03928 ? c / 12.4 : Math.pow((c + 0.055) / 1.055, 2.4);
+        }
+        return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2];
+    }
+    private static double contrast(int fg, int bg) {
+        double a = luminance(fg), b = luminance(bg);
+        return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+    }
+
+    /** Batch 4: text colours readable on their backgrounds. */
+    @Test void textContrastIsReadable() {
+        int card = 0xFFE6E1D3;
+        for (Rarity r : Rarity.values())
+            assertTrue(contrast(r.textColor, card) >= 4.5, r.name());
+        assertTrue(contrast(UiLayout.TEXT_LIGHT, UiLayout.TARGET_ON) >= 4.5);
+        assertTrue(contrast(UiLayout.TEXT_LIGHT, UiLayout.TARGET_OFF) >= 4.5);
+        assertTrue(contrast(UiLayout.TEXT_DIM, UiLayout.PANEL) >= 4.5);
+        assertTrue(contrast(UiLayout.TEXT_ALERT, UiLayout.PANEL) >= 4.5);
+        assertTrue(contrast(UiLayout.TEXT_OK, UiLayout.PANEL) >= 4.5);
+        assertTrue(contrast(0xFFA8A8A8, UiLayout.LOCKED_BG) >= 4.5);
+        // gear/food shape colours must read against the slot background
+        assertTrue(contrast(UiLayout.pieceColor(PieceKind.GEAR), UiLayout.SLOT_BG) >= 2.0);
+        assertTrue(contrast(UiLayout.pieceColor(PieceKind.FOOD), UiLayout.SLOT_BG) >= 1.8);
+    }
+
+    /** Batch 4: custom item textures exist (16x16) and models use them. */
+    @Test void customItemTexturesExist() throws Exception {
+        for (String name : new String[]{"gear", "hourglass", "mirror_shard", "puzzle_piece"}) {
+            var model = java.nio.file.Files.readString(java.nio.file.Path.of(
+                    "src/main/resources/assets/puzzlebackpack/models/item/" + name + ".json"));
+            assertTrue(model.contains("puzzlebackpack:item/" + name), name);
+            byte[] png = java.nio.file.Files.readAllBytes(java.nio.file.Path.of(
+                    "src/main/resources/assets/puzzlebackpack/textures/item/" + name + ".png"));
+            assertEquals((byte) 0x89, png[0], name);
+            int w = java.nio.ByteBuffer.wrap(png, 16, 4).getInt();
+            int h = java.nio.ByteBuffer.wrap(png, 20, 4).getInt();
+            assertEquals(16, w, name); assertEquals(16, h, name);
         }
     }
 

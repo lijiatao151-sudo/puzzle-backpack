@@ -57,6 +57,12 @@ public class UpgradeScreen extends Screen {
         super(Component.translatable("screen.puzzlebackpack.upgrade"));
     }
 
+    /** Card row centred as a group (render + click share this). */
+    private static int cardX(int x, int i, int count) {
+        int rowW = count * CARD_W + Math.max(0, count - 1) * 6;
+        return x + (W - rowW) / 2 + i * (CARD_W + 6);
+    }
+
     private Item icon(UpgradeCard card) {
         return switch (card) {
             case BACKPACK -> PuzzleBackpackMod.PUZZLE_PIECE.get();
@@ -88,7 +94,7 @@ public class UpgradeScreen extends Screen {
             choiceSent = false;
         // Scale the whole layout down on small windows / high GUI scale
         // so cards never slide off-screen.
-        float fit = Math.min(1.0f, Math.min((float) width / (W + 8), (float) height / (H + 8)));
+        float fit = UiLayout.fitScale(width, height, W + 8, H + 8);
         List<Component> tooltip;
         if (fit < 1.0f) {
             g.pose().pushPose();
@@ -153,7 +159,7 @@ public class UpgradeScreen extends Screen {
         List<UpgradeCard> choices = choices(d);
         for (int i = 0; i < choices.size(); i++) {
             UpgradeCard card = choices.get(i);
-            int cx = x + 6 + i * (CARD_W + 6), cy = y + CARD_Y;
+            int cx = cardX(x, i, choices.size()), cy = y + CARD_Y;
             boolean hover = mouseX >= cx && mouseX < cx + CARD_W && mouseY >= cy && mouseY < cy + CARD_H;
             // light card
             int cardBg = hover ? 0xFFF2EFE6 : 0xFFE6E1D3;
@@ -167,7 +173,7 @@ public class UpgradeScreen extends Screen {
             Component rarity = Component.translatable(
                     "rarity.puzzlebackpack." + card.rarity.name().toLowerCase());
             drawFitCentered(g, rarity, cx + CARD_W / 2, cy + 10, CARD_W - 4,
-                    card.rarity.color);
+                    card.rarity.textColor);
             if (hover) { // rarity outline on hover
                 g.fill(cx, cy, cx + CARD_W, cy + 2, card.rarity.color);
                 g.fill(cx, cy + CARD_H - 2, cx + CARD_W, cy + CARD_H, card.rarity.color);
@@ -214,14 +220,14 @@ public class UpgradeScreen extends Screen {
         int rw = REROLL_W, rx = width / 2 - rw / 2, ry = y + CARD_Y + CARD_H + 10;
         boolean canReroll = gold >= 2 && d.pendingUpgrades > 0;
         boolean hoverReroll = mouseX >= rx && mouseX < rx + rw && mouseY >= ry && mouseY < ry + 22;
-        g.fill(rx, ry, rx + rw, ry + 22, canReroll ? (hoverReroll ? 0xFFF2EFE6 : 0xFFE6E1D3) : 0xFF8A8A8A);
+        g.fill(rx, ry, rx + rw, ry + 22, canReroll ? (hoverReroll ? 0xFFF2EFE6 : 0xFFE6E1D3) : 0xFFA8A8A8);
         g.fill(rx, ry, rx + rw, ry + 1, UiLayout.PANEL_LIGHT);
         g.fill(rx, ry + 21, rx + rw, ry + 22, UiLayout.PANEL_DARK);
         g.renderItem(new ItemStack(Items.GOLD_INGOT), rx + 12, ry + 3);
         Component reroll = Component.literal("\u00d72 ")
                 .append(Component.translatable("screen.puzzlebackpack.reroll"));
         drawFit(g, reroll, rx + 34, ry + 7, rw - 40,
-                canReroll ? UiLayout.TEXT : 0xFF555555);
+                canReroll ? UiLayout.TEXT : 0xFF444444);
         if (hoverReroll)
             tooltip = List.of(Component.translatable(
                     "screen.puzzlebackpack.reroll_tooltip", gold));
@@ -333,7 +339,7 @@ public class UpgradeScreen extends Screen {
     @Override
     public boolean mouseClicked(double mx, double my, int button) {
         if (button != 0 || choiceSent) return super.mouseClicked(mx, my, button);
-        float fit = Math.min(1.0f, Math.min((float) width / (W + 8), (float) height / (H + 8)));
+        float fit = UiLayout.fitScale(width, height, W + 8, H + 8);
         if (fit < 1.0f) {
             mx = width / 2.0 + (mx - width / 2.0) / fit;
             my = height / 2.0 + (my - height / 2.0) / fit;
@@ -343,7 +349,7 @@ public class UpgradeScreen extends Screen {
         if (d.pendingUpgrades <= 0) { onClose(); return true; }
         List<UpgradeCard> choices = choices(d);
         for (int i = 0; i < choices.size(); i++) {
-            int cx = x + 6 + i * (CARD_W + 6), cy = y + CARD_Y;
+            int cx = cardX(x, i, choices.size()), cy = y + CARD_Y;
             if (mx >= cx && mx < cx + CARD_W && my >= cy && my < cy + CARD_H) {
                 ModNetwork.sendAction(new ActionPacket(Action.CHOOSE_UPGRADE, choices.get(i).ordinal(), 0, 0, 0));
                 choiceSent = true;

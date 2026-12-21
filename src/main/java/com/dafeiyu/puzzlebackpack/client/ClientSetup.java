@@ -100,20 +100,41 @@ public final class ClientSetup {
                     float xpFrac = Math.max(0f, Math.min(1f, (float) d.xp / need));
                     g.fill(x, y, x + (int) (barW * xpFrac), y + 3, 0xFF35B6D9);
                     String label = "Lv." + d.level;
-                    g.drawString(mc.font, label, x - mc.font.width(label) - 4, y - 3,
-                            0xFF35B6D9, true);
+                    int labelX = x - mc.font.width(label) - 4;
+                    if (labelX >= 2) {
+                        g.drawString(mc.font, label, labelX, y - 3, 0xFF35B6D9, true);
+                    } else {
+                        // Narrow window: label above the bar, not off-screen.
+                        g.drawString(mc.font, label, Math.max(2, x), y - 11,
+                                0xFF35B6D9, true);
+                    }
 
                     // bottom-left building slot icon while placement is on
                     if (d.buildingMode && d.buildingCount > 0) {
                         ItemStack stack = PieceItems.stackOf(d.buildingItemId, d.buildingCount, d.buildingTag);
                         g.renderItem(stack, 6, screenH - 24);
                         g.renderItemDecorations(mc.font, stack, 6, screenH - 24);
+                        // Cap width so the label never runs under the
+                        // bottom-right panel on narrow scaled windows.
                         drawFit(mc, g, Component.translatable("hud.puzzlebackpack.building_short",
                                         KEY_BUILDING.getTranslatedKeyMessage().getString()),
-                                26, screenH - 19, 120, 0xFFFFFFFF);
+                                26, screenH - 19,
+                                Math.max(24, Math.min(120, screenW - 188)), 0xFFFFFFFF);
                     }
 
-                    drawCooldownPanel(mc, g, d, screenW, screenH);
+                    // Shrink the panel into very narrow scaled windows
+                    // instead of clipping its right edge off-screen.
+                    float hudFit = UiLayout.fitScale(screenW, screenH, 168, 1);
+                    if (hudFit < 1.0f) {
+                        g.pose().pushPose();
+                        g.pose().translate(screenW, screenH, 0);
+                        g.pose().scale(hudFit, hudFit, 1.0f);
+                        g.pose().translate(-screenW, -screenH, 0);
+                        drawCooldownPanel(mc, g, d, screenW, screenH);
+                        g.pose().popPose();
+                    } else {
+                        drawCooldownPanel(mc, g, d, screenW, screenH);
+                    }
                 });
     }
 
@@ -136,7 +157,7 @@ public final class ClientSetup {
         List<Piece> allTools = new java.util.ArrayList<>();
         for (Piece p : d.pieces) if (p.inGrid && p.isTool()) allTools.add(p);
         // Late game can hold 27 swords; cap rows so the panel stays on screen.
-        int maxRows = Math.max(4, (screenH - 90) / 14);
+        int maxRows = Math.max(1, (screenH - 90) / 14);
         List<Piece> tools = allTools.size() > maxRows ? allTools.subList(0, maxRows) : allTools;
         int w = 156;
         int headerH = d.pendingUpgrades > 0 ? 26 : 14;
@@ -188,9 +209,7 @@ public final class ClientSetup {
                 g.fill(sx, cy + 3, sx + segW, cy + 9, segColor);
             }
             // durability %
-            int durPct = tool.maxDurability > 0
-                    ? Math.max(0, Math.min(100,
-                            Math.round(100f * tool.durability / tool.maxDurability))) : 0;
+            int durPct = UiLayout.durabilityPercent(tool.durability, tool.maxDurability);
             int durColor = durPct <= 10 ? 0xFFFF5555
                     : durPct <= 25 ? 0xFFFFD54F : 0xFFCCCCCC;
             g.drawString(mc.font, durPct + "%", x + 82, cy + 2, durColor, true);
