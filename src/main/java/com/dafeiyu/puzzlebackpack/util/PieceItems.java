@@ -85,11 +85,37 @@ public final class PieceItems {
         return stack;
     }
 
+    /**
+     * Enchantment levels by stored tag string. enchantLevel runs on
+     * hot paths (mining score per break-speed check, six lookups per
+     * sword hit, HUD cooldowns); building an icon stack and scanning
+     * its enchantment list per lookup was pure waste. Levels depend
+     * only on the tag's Enchantments list, not on the item type.
+     * Bounded access-order map like TAG_CACHE; oversized tags are
+     * read directly and never cached (自迭代第9批).
+     */
+    private static final java.util.Map<String, java.util.Map<Enchantment, Integer>>
+            ENCHANT_CACHE = java.util.Collections.synchronizedMap(
+                    new java.util.LinkedHashMap<>(64, 0.75f, true) {
+                        @Override protected boolean removeEldestEntry(
+                                java.util.Map.Entry<String,
+                                        java.util.Map<Enchantment, Integer>> e) {
+                            return size() > TAG_CACHE_MAX;
+                        }
+                    });
+
     /** Enchantment level on a piece's stored item NBT (0 when absent). */
     public static int enchantLevel(Piece p, Enchantment enchantment) {
         if (p == null || enchantment == null || p.tag == null || p.tag.isEmpty())
             return 0;
-        return EnchantmentHelper.getItemEnchantmentLevel(enchantment, iconStack(p));
+        if (p.tag.length() > 8192)
+            return EnchantmentHelper.getItemEnchantmentLevel(enchantment, iconStack(p));
+        java.util.Map<Enchantment, Integer> levels = ENCHANT_CACHE.get(p.tag);
+        if (levels == null) {
+            levels = EnchantmentHelper.getEnchantments(iconStack(p));
+            ENCHANT_CACHE.put(p.tag, levels);
+        }
+        return levels.getOrDefault(enchantment, 0);
     }
 
     public static boolean isBlockItem(String id) {

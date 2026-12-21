@@ -90,6 +90,10 @@ public final class ServerActions {
     }
 
     public static void openBackpack(ServerPlayer player) {
+        // Other mods' fake players never enter the backpack system:
+        // opening would create/persist a starter board in their NBT
+        // and try to sync to a dummy connection (自迭代第9批).
+        if (player instanceof net.minecraftforge.common.util.FakePlayer) return;
         if (!player.isAlive()) return;
         migrateTrayItems(player, PlayerData.get(player));
         // Never stomp another open container (chest/crafting/...): the
@@ -193,6 +197,10 @@ public final class ServerActions {
     }
 
     private static void handleInner(ServerPlayer player, ActionPacket p) {
+        // Fake players have no real connection and must never create
+        // backpack state (another mod calling handle() directly, or
+        // a machine player with a forged sender) (自迭代第9批).
+        if (player instanceof net.minecraftforge.common.util.FakePlayer) return;
         // Survival-only mod: creative/spectator clients cannot edit state
         // (sync requests still answered so HUD state stays consistent).
         if ((player.isCreative() || player.isSpectator() || !player.isAlive())
@@ -517,6 +525,16 @@ public final class ServerActions {
         if (stack.isEmpty()) return false; // invalid id: keep slot contents
         if (slot.durability >= 0 && stack.isDamageableItem())
             stack.setDamageValue(Math.max(0, stack.getMaxDamage() - slot.durability));
+        // Building mode ON: any block item goes to the building slot,
+        // including convertible ones (edible plantables -- carrot /
+        // potato / sweet berries / glow berries -- and redstone
+        // dust) that conversion used to claim unconditionally, so
+        // they could never be planted/placed at all. Mode OFF keeps
+        // the old routing (drag to grid as food/material, click to
+        // equip a pumpkin/head) (自迭代第9批).
+        if (Core.buildingClickPreferred(d.buildingMode,
+                PieceItems.isBlockItem(itemId)))
+            return pouchToBuilding(d, slot, itemId, stack);
         EquipmentSlot equip = player.getEquipmentSlotForItem(stack);
         if (equip.getType() == EquipmentSlot.Type.ARMOR && player.getItemBySlot(equip).isEmpty()) {
             player.setItemSlot(equip, stack);
@@ -549,28 +567,8 @@ public final class ServerActions {
             return false;
         }
 
-        if (PieceItems.isBlockItem(itemId)) {
-            // Corrupt building state must not NPE the click handler.
-            if (d.buildingCount > 0 && d.buildingItemId == null) {
-                d.buildingCount = 0; d.buildingItemId = ""; d.buildingTag = "";
-            }
-            int before = slot.count;
-            // Clamp to the item's own stack size (signs/banners stack to
-            // 16): the building slot must never hold more than one stack.
-            int maxStack = Math.max(1, stack.getMaxStackSize());
-            boolean sameBuilding = d.buildingCount > 0
-                    && d.buildingItemId != null && d.buildingItemId.equals(itemId)
-                    && (slot.tag == null ? "" : slot.tag)
-                            .equals(d.buildingTag == null ? "" : d.buildingTag);
-            int room = d.buildingCount <= 0 ? maxStack
-                    : sameBuilding ? Math.max(0, maxStack - d.buildingCount) : 0;
-            int offer = Math.min(before, room);
-            int remainder = offer <= 0 ? before
-                    : before - (offer - d.buildingAdd(itemId, offer, slot.tag, maxStack));
-            slot.count = remainder;
-            if (slot.count <= 0) slot.clear();
-            return remainder < before;
-        }
+        if (PieceItems.isBlockItem(itemId))
+            return pouchToBuilding(d, slot, itemId, stack);
 
         // Bucket and other non-convertible usable items: manual offhand use.
         if (!itemId.equals("minecraft:gold_ingot") && player.getOffhandItem().isEmpty()) {
@@ -582,6 +580,32 @@ public final class ServerActions {
             return true;
         }
         return false;
+    }
+
+    /** Move a pouch block stack into the building slot (shared by the
+     *  plain block route and the building-mode-preferred route). */
+    private static boolean pouchToBuilding(BackpackData d, PouchSlot slot,
+                                           String itemId, ItemStack stack) {
+        // Corrupt building state must not NPE the click handler.
+        if (d.buildingCount > 0 && d.buildingItemId == null) {
+            d.buildingCount = 0; d.buildingItemId = ""; d.buildingTag = "";
+        }
+        int before = slot.count;
+        // Clamp to the item's own stack size (signs/banners stack to
+        // 16): the building slot must never hold more than one stack.
+        int maxStack = Math.max(1, stack.getMaxStackSize());
+        boolean sameBuilding = d.buildingCount > 0
+                && d.buildingItemId != null && d.buildingItemId.equals(itemId)
+                && (slot.tag == null ? "" : slot.tag)
+                        .equals(d.buildingTag == null ? "" : d.buildingTag);
+        int room = d.buildingCount <= 0 ? maxStack
+                : sameBuilding ? Math.max(0, maxStack - d.buildingCount) : 0;
+        int offer = Math.min(before, room);
+        int remainder = offer <= 0 ? before
+                : before - (offer - d.buildingAdd(itemId, offer, slot.tag, maxStack));
+        slot.count = remainder;
+        if (slot.count <= 0) slot.clear();
+        return remainder < before;
     }
 
     private static boolean buildingClick(ServerPlayer player, BackpackData d) {

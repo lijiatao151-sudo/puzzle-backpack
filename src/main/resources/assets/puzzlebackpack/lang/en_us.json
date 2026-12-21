@@ -81,6 +81,7 @@
   "screen.puzzlebackpack.hint": "%s rotate - right-click mode - Alt to pouch",
   "screen.puzzlebackpack.hint_alt_puzzle": "Puzzle pieces cannot be recycled: drag onto locked cells to unlock (at 54/54 only domino pieces Alt-recycle)",
   "screen.puzzlebackpack.hint_craft_full": "Crafting grid full: take the result first",
+  "screen.puzzlebackpack.hint_building_click": "Building ON: click sends to building slot (turn OFF to drag into grid)",
   "screen.puzzlebackpack.hint_locked": "Locked cell: drag a tray puzzle piece here to unlock",
   "screen.puzzlebackpack.hint_split_full": "Board full at 54/54: no need to split; domino pieces can Alt-recycle",
   "screen.puzzlebackpack.hint_split_single": "A 1-cell puzzle piece cannot be split further",

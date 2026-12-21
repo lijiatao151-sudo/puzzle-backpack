@@ -312,7 +312,13 @@ public class RuntimeEvents {
             entity.setItem(stack);
             entity.setPickUpDelay(20);
         }
-        if (remainder < before) ServerActions.syncAndSave(sp); // pouch full: no churn
+        // Coalesce like block drops: walking over a pile of item
+        // entities fired one full-NBT sync+save per entity in the
+        // same tick. The player tick flushes once (自迭代第9批).
+        if (remainder < before) {
+            pendingSync.add(sp.getUUID());
+            pendingSave.add(sp.getUUID());
+        }
         else if (remainder > 0) pouchFullNotice(sp);
     }
 
@@ -862,6 +868,11 @@ public class RuntimeEvents {
         if (e.getHand() != InteractionHand.MAIN_HAND) return;
         if (!(e.getEntity() instanceof ServerPlayer sp) || fake(sp) || sp.isCreative()
                 || sp.isSpectator() || !sp.isAlive()) return;
+        // Adventure mode may not place blocks: the RightClickBlock
+        // event fires before vanilla's mayBuild check in useItemOn,
+        // so placing from the building slot here bypassed adventure
+        // restrictions entirely (自迭代第9批).
+        if (!sp.getAbilities().mayBuild) return;
         // A real item in the main hand uses first, like vanilla.
         if (!sp.getMainHandItem().isEmpty()) return;
         // Like a vanilla main-hand block: right-clicking an interactive
@@ -875,12 +886,23 @@ public class RuntimeEvents {
         if (!(probe.getItem() instanceof BlockItem)) return; // bucket can never be here
         BlockHitResult hit = e.getHitVec();
         UseOnContext ctx = new UseOnContext(sp, InteractionHand.MAIN_HAND, hit);
-        InteractionResult result = probe.useOn(new BlockPlaceContext(ctx));
+        BlockPlaceContext placeCtx = new BlockPlaceContext(ctx);
+        BlockPos placePos = placeCtx.getClickedPos();
+        BlockState beforeState = sp.level().getBlockState(placePos);
+        InteractionResult result = probe.useOn(placeCtx);
         if (result.consumesAction()) {
-            d.buildingTakeOne();
+            // Spend one only if something was actually placed or the
+            // probe was consumed: a BlockItem whose useOn merely
+            // interacts (other-mod GUI/toggle blocks) used to delete
+            // a block from the slot per right-click (自迭代第9批).
+            boolean placed = Core.placementConsumes(probe.isEmpty(),
+                    sp.level().getBlockState(placePos) != beforeState);
+            if (placed) {
+                d.buildingTakeOne();
+                ServerActions.syncAndSave(sp);
+            }
             e.setCanceled(true);
             e.setCancellationResult(InteractionResult.SUCCESS);
-            ServerActions.syncAndSave(sp);
         }
     }
 
@@ -910,7 +932,14 @@ public class RuntimeEvents {
                 || b instanceof net.minecraft.world.level.block.CaveVinesBlock
                 || b instanceof net.minecraft.world.level.block.CaveVinesPlantBlock
                 || b instanceof net.minecraft.world.level.block.ComposterBlock
-                || b instanceof net.minecraft.world.level.block.RedStoneWireBlock;
+                || b instanceof net.minecraft.world.level.block.RedStoneWireBlock
+                // Non-block-entity blocks whose empty-hand use() still
+                // does something: dragon egg teleports away, a filled
+                // flower pot hands its flower back. Building placement
+                // used to pre-empt both (自迭代第9批). (Bell and other
+                // GUI blocks carry a block entity, covered above.)
+                || b instanceof net.minecraft.world.level.block.DragonEggBlock
+                || b instanceof net.minecraft.world.level.block.FlowerPotBlock;
     }
 
     /** Vanilla chorus-fruit teleport: random spot within 8 blocks. */
@@ -944,12 +973,43 @@ public class RuntimeEvents {
                 changed = true;
             }
         }
+        // Blocks never belong in the offhand (F-swap refuses them,
+        // pouch clicks route them to the building slot), but the
+        // vanilla container screen's F key swaps a hovered chest
+        // stack straight into the offhand, where the 36-slot sweep
+        // never saw it: a free second building slot that placed
+        // blocks vanilla-style. Sweep block items out of the
+        // offhand; bucket/totem/shield/food/armor stay for manual
+        // use (自迭代第9批).
+        ItemStack offhand = sp.getOffhandItem();
+        if (!offhand.isEmpty() && offhand.getItem() instanceof BlockItem
+                && !PieceItems.idOf(offhand).isEmpty()) {
+            ServerActions.routeStack(sp, offhand.copy());
+            sp.setItemSlot(net.minecraft.world.entity.EquipmentSlot.OFFHAND,
+                    ItemStack.EMPTY);
+            changed = true;
+        }
         return changed;
     }
 
     /** Opening any container: sweep immediately, no usable window. */
     @SubscribeEvent
     public void onContainerOpen(net.minecraftforge.event.entity.player.PlayerContainerEvent.Open e) {
+        if (e.getEntity() instanceof ServerPlayer sp && !fake(sp) && sp.isAlive()
+                && !sp.isCreative() && !sp.isSpectator()
+                && sweepVanillaInventory(sp)) {
+            ServerActions.syncAndSave(sp);
+        }
+    }
+
+    /** Closing any container: sweep what was just taken out of it
+     *  immediately instead of leaving up to 5 ticks (the periodic
+     *  sweep) where a hotbar sword/block was usable vanilla-style.
+     *  isAlive guard: death closes the container too, and sweeping
+     *  then could route not-yet-dropped inventory into the pouch
+     *  (keep-inventory through the back door) (自迭代第9批). */
+    @SubscribeEvent
+    public void onContainerClose(net.minecraftforge.event.entity.player.PlayerContainerEvent.Close e) {
         if (e.getEntity() instanceof ServerPlayer sp && !fake(sp) && sp.isAlive()
                 && !sp.isCreative() && !sp.isSpectator()
                 && sweepVanillaInventory(sp)) {
@@ -990,7 +1050,9 @@ public class RuntimeEvents {
             tickMining(sp, d, time); // AUTO tool digging (left-click)
         }
 
-        java.util.List<Piece> grid = d.gridPieces();
+        // No gridPieces() list here: it allocated every tick for the
+        // auto-eat / cooldown-sync scans below, which walk d.pieces
+        // directly instead (自迭代第9批).
         // Auto sword (video: sword fights by itself, AUTO mode only).
         // Sleeping pauses it: no fighting monsters from bed.
         if (time % 2 == 0 && !sp.isSleeping()) {
@@ -1029,10 +1091,12 @@ public class RuntimeEvents {
         // Auto-eat food placed in the grid only (pouch food is never eaten,
         // and no pickiness: any edible, spider eye included, effects apply)
         if (time % 20 == 0 && !sp.isSleeping() && sp.getFoodData().getFoodLevel() <= 14) {
-            for (Piece p : new ArrayList<>(grid)) {
+            for (Piece p : d.pieces) {
                 // No pickiness, chorus fruit included: it teleports
-                // the player exactly like eating it by hand.
-                if (p.kind == PieceKind.FOOD) {
+                // the player exactly like eating it by hand. Removing
+                // p below then breaking never advances the iterator,
+                // so no copy of the list is needed.
+                if (p.inGrid && p.kind == PieceKind.FOOD) {
                     sp.getFoodData().eat(p.nutrition, p.saturation / Math.max(1, p.nutrition) / 2.0f);
                     // Tagged stack: suspicious stew carries its effect
                     // in item NBT, not FoodProperties, and the untagged
@@ -1091,8 +1155,8 @@ public class RuntimeEvents {
         } else if (time % 20 == 0) {
             // Correction sync only while cooldowns are running; the
             // client ticks them locally and idle players send nothing.
-            for (Piece p : grid) {
-                if (p.cooldown > 0) { ModNetwork.sync(sp); break; }
+            for (Piece p : d.pieces) {
+                if (p.inGrid && p.cooldown > 0) { ModNetwork.sync(sp); break; }
             }
         }
     }
@@ -1159,6 +1223,7 @@ public class RuntimeEvents {
      *  (the cooldown was already spent at swing start).
      *  @return true when a hit actually landed (state changed) */
     private boolean tickPendingHits(ServerPlayer sp, BackpackData d, long time) {
+        if (pendingHits.isEmpty()) return false; // idle: no iterator alloc
         boolean dirty = false;
         Iterator<PendingHit> it = pendingHits.iterator();
         while (it.hasNext()) {
@@ -1368,8 +1433,15 @@ public class RuntimeEvents {
         }
         candidates.sort(Comparator.comparingDouble(sp::distanceToSqr));
         List<LivingEntity> visible = new ArrayList<>();
+        // Cap line-of-sight raycasts: in a mob farm the 6-block box
+        // can hold 100+ candidates, and when the nearest are all
+        // behind walls the old loop raycast every one of them every
+        // 2 ticks. The nearest 32 are plenty to fill 8 visible
+        // slots (自迭代第9批).
+        int losChecked = 0;
         for (LivingEntity e : candidates) {
-            if (visible.size() >= 8) break;
+            if (visible.size() >= 8 || losChecked >= 32) break;
+            losChecked++;
             if (sp.hasLineOfSight(e)) visible.add(e);
         }
         return visible;
@@ -1418,6 +1490,10 @@ public class RuntimeEvents {
         if (e.isCanceled()) return; // another mod vetoed the join: no routing
         if (e.getLevel().isClientSide()) return;
         if (!(e.getEntity() instanceof ItemEntity drop)) return;
+        // Every item entity anywhere fires this; with no recent
+        // breaks (the overwhelmingly common case) there is nothing
+        // to bind to (自迭代第9批).
+        if (lastBreak.isEmpty()) return;
         if (!(e.getLevel() instanceof net.minecraft.server.level.ServerLevel sl)) return;
         long now = sl.getGameTime();
         if (lastBreak.size() > 64)

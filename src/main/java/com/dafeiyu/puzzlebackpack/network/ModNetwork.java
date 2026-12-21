@@ -237,6 +237,9 @@ public final class ModNetwork {
     }
 
     public static void sync(ServerPlayer player) {
+        // Fake players never enter the system: no starter board in
+        // their NBT, no packet to a dummy connection (自迭代第9批).
+        if (player instanceof net.minecraftforge.common.util.FakePlayer) return;
         // Issue any pending offer server-side first: the sync strips
         // the offer seed, so a snapshot-less pending upgrade would make
         // the client mirror invent a different group (seed 0) whose

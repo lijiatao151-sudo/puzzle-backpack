@@ -262,6 +262,37 @@ public final class Core {
      */
     public static boolean cancelDropJoin(int remainder) { return remainder <= 0; }
 
+    /**
+     * Building-slot placement spends one block only when the probe
+     * stack actually shrank (vanilla BlockItem.place) or the clicked
+     * position's block state changed (layer stacking, slab doubling,
+     * other-mod placement that forgets to shrink). A BlockItem whose
+     * useOn merely interacts (opens a GUI, toggles something) and
+     * reports consumesAction used to delete one block from the
+     * building slot without placing anything (自迭代第9批).
+     */
+    public static boolean placementConsumes(boolean probeShrank,
+                                            boolean stateChanged) {
+        return probeShrank || stateChanged;
+    }
+
+    /**
+     * Pouch click routing for items that are both convertible pieces
+     * and placeable blocks (carrot / potato / sweet berries / glow
+     * berries are edible ItemNameBlockItems; redstone dust is a
+     * material and a wire block): with building mode ON the click
+     * sends them to the building slot so they can be planted/placed
+     * at all -- conversion used to win unconditionally and they
+     * could never enter the building slot. With building mode OFF
+     * the click keeps its old meaning (drag into the grid as
+     * food/material), and dragging works in either mode
+     * (自迭代第9批).
+     */
+    public static boolean buildingClickPreferred(boolean buildingMode,
+                                                 boolean isBlockItem) {
+        return buildingMode && isBlockItem;
+    }
+
     public static float miningProgress(int elapsedTicks, int totalTicks) {
         if (totalTicks <= 0) return elapsedTicks > 0 ? 1.0f : 0.0f;
         float p = (float) elapsedTicks / (float) totalTicks;
@@ -722,13 +753,20 @@ public final class Core {
             out.sort(java.util.Comparator.comparingInt(p -> p.id));
             return out;
         }
-        /** Change-detection signature for orbit sync (send only on change). */
+        /** Change-detection signature for orbit sync (send only on change).
+         *  Runs on every sync (every swing/hit/action), so it must not
+         *  allocate the sorted orbit list just to stringify it: walk
+         *  pieces directly in list order. List order only changes when
+         *  pieces are added/removed, which changes the signature
+         *  anyway, so change detection is unaffected (自迭代第9批). */
         public String orbitSignature() {
             StringBuilder sb = new StringBuilder();
-            for (Piece p : orbitTools())
+            for (Piece p : pieces) {
+                if (!p.inGrid || !p.isTool() || p.mode != ToolMode.AUTO) continue;
                 sb.append(p.id).append(':').append(p.kind.ordinal()).append(':')
                   .append(p.itemId).append(':').append(p.broken() ? 1 : 0)
                   .append(':').append(p.tag == null ? 0 : p.tag.hashCode()).append(';');
+            }
             return sb.toString();
         }
         /** Tray holds puzzle pieces ONLY (user feedback 0.8.0): tools,
@@ -1475,8 +1513,21 @@ public final class Core {
                 int bestHarvest = cand.stream().mapToInt(p -> p.tier.harvestLevel()).max().orElse(0);
                 cand.removeIf(p -> p.tier.harvestLevel() < bestHarvest);
             }
-            double bestScore = cand.stream().mapToDouble(score).max().orElse(0);
-            cand.removeIf(p -> score.applyAsDouble(p) < bestScore - 1e-9);
+            // Score each candidate exactly once: the MC-layer score
+            // reads enchantments out of the stored item NBT, and this
+            // runs on every break-speed check while mining -- the old
+            // stream+removeIf scored every candidate twice
+            // (自迭代第9批).
+            double[] scores = new double[cand.size()];
+            double bestScore = Double.NEGATIVE_INFINITY;
+            for (int i = 0; i < cand.size(); i++) {
+                scores[i] = score.applyAsDouble(cand.get(i));
+                if (scores[i] > bestScore) bestScore = scores[i];
+            }
+            List<Piece> top = new ArrayList<>();
+            for (int i = 0; i < cand.size(); i++)
+                if (scores[i] >= bestScore - 1e-9) top.add(cand.get(i));
+            cand = top;
             int bestOrdinal = cand.stream().mapToInt(p -> p.tier.ordinal()).max().orElse(0);
             cand.removeIf(p -> p.tier.ordinal() < bestOrdinal);
             cand.sort(Comparator.comparingInt(p -> p.id));
@@ -1498,14 +1549,28 @@ public final class Core {
          * (manual attacks already pick best damage).
          */
         public List<Piece> readyAutoSwords() {
-            Map<Long, Piece> occ = occupancyMap();
             List<Piece> out = new ArrayList<>();
             for (Piece p : pieces)
                 if (p.inGrid && p.kind == PieceKind.SWORD && !p.broken()
                         && p.cooldown <= 0 && p.mode == ToolMode.AUTO) out.add(p);
+            // Called every 2 ticks per player: with no ready sword
+            // (the common idle case) the occupancy map was built and
+            // thrown away every call (自迭代第9批).
+            if (out.isEmpty()) return out;
+            Map<Long, Piece> occ = occupancyMap();
+            // Precompute damage/cooldown once per sword: a comparator
+            // recomputes them on every comparison (materialsFor
+            // allocates lists/sets per call), O(n log n) times
+            // (自迭代第9批).
+            Map<Integer, Integer> damage = new HashMap<>();
+            Map<Integer, Integer> cooldown = new HashMap<>();
+            for (Piece p : out) {
+                damage.put(p.id, swordDamage(p, occ));
+                cooldown.put(p.id, effectiveCooldown(p, occ));
+            }
             out.sort(Comparator
-                    .comparingInt((Piece p) -> swordDamage(p, occ)).reversed()
-                    .thenComparingInt(p -> effectiveCooldown(p, occ))
+                    .comparingInt((Piece p) -> damage.get(p.id)).reversed()
+                    .thenComparingInt(p -> cooldown.get(p.id))
                     .thenComparingInt(p -> p.id));
             return out;
         }

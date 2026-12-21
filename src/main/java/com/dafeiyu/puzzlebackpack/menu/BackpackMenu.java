@@ -59,6 +59,18 @@ public class BackpackMenu extends AbstractContainerMenu {
                     return inv.player.getEquipmentSlotForItem(stack) == slotType;
                 }
                 @Override public int getMaxStackSize() { return 1; }
+                /** Vanilla InventoryMenu armour slots refuse to release
+                 *  binding-cursed armour (creative excepted); ours did
+                 *  not, so the backpack menu was a curse-removal
+                 *  service (自迭代第9批). */
+                @Override public boolean mayPickup(Player p) {
+                    ItemStack stack = getItem();
+                    if (!stack.isEmpty() && !p.isCreative()
+                            && net.minecraft.world.item.enchantment.EnchantmentHelper
+                                    .hasBindingCurse(stack))
+                        return false;
+                    return super.mayPickup(p);
+                }
                 /** Vanilla armour silhouette while the slot is empty. */
                 @Override public Pair<ResourceLocation, ResourceLocation> getNoItemIcon() {
                     return Pair.of(InventoryMenu.BLOCK_ATLAS, armorIcon);
@@ -77,7 +89,8 @@ public class BackpackMenu extends AbstractContainerMenu {
     @Override
     public void slotsChanged(Container container) {
         Level level = player.level();
-        if (!level.isClientSide && player instanceof ServerPlayer sp) {
+        if (!level.isClientSide && player instanceof ServerPlayer sp
+                && !(sp instanceof net.minecraftforge.common.util.FakePlayer)) {
             Optional<CraftingRecipe> recipe = level.getRecipeManager()
                     .getRecipeFor(RecipeType.CRAFTING, craftSlots, level);
             resultSlots.setItem(0, recipe.map(r -> r.assemble(craftSlots, level.registryAccess()))
@@ -92,6 +105,7 @@ public class BackpackMenu extends AbstractContainerMenu {
         // Taking the crafting result routes output into the pouch / tray
         // instead of the cursor, so nothing lands in the vanilla inventory.
         if (slotId == SLOT_RESULT && clicker instanceof ServerPlayer sp
+                && !(sp instanceof net.minecraftforge.common.util.FakePlayer)
                 && !sp.level().isClientSide && !sp.isCreative()) {
             ItemStack result = resultSlots.getItem(0);
             if (!result.isEmpty() && PieceItems.idOf(result).isEmpty()) {
@@ -100,7 +114,22 @@ public class BackpackMenu extends AbstractContainerMenu {
                 super.clicked(slotId, button, clickType, clicker);
                 return;
             }
-            if (!result.isEmpty()) {
+            // Shift-click crafts repeatedly like vanilla (one click
+            // used to craft exactly once, so a stack of planks took
+            // 16 shift-clicks). Capped, and stops if a craft round
+            // consumed nothing -- an other-mod recipe whose remaining
+            // item replaces its ingredient must not loop forever
+            // routing results into the pouch / onto the ground
+            // (自迭代第9批).
+            int rounds = clickType == ClickType.QUICK_MOVE ? 64 : 1;
+            boolean crafted = false;
+            for (int round = 0; round < rounds; round++) {
+                result = resultSlots.getItem(0);
+                if (result.isEmpty()
+                        || PieceItems.idOf(result).isEmpty()) break;
+                int ingredientsBefore = 0;
+                for (int i = 0; i < craftSlots.getContainerSize(); i++)
+                    ingredientsBefore += craftSlots.getItem(i).getCount();
                 ServerActions.routeStack(sp, result.copy());
                 for (int i = 0; i < craftSlots.getContainerSize(); i++) {
                     ItemStack in = craftSlots.getItem(i);
@@ -110,9 +139,14 @@ public class BackpackMenu extends AbstractContainerMenu {
                         if (!remaining.isEmpty()) routeOrReturn(sp, remaining);
                     }
                 }
+                crafted = true;
                 slotsChanged(craftSlots);
-                ServerActions.syncAndSave(sp);
+                int ingredientsAfter = 0;
+                for (int i = 0; i < craftSlots.getContainerSize(); i++)
+                    ingredientsAfter += craftSlots.getItem(i).getCount();
+                if (ingredientsAfter >= ingredientsBefore) break;
             }
+            if (crafted) ServerActions.syncAndSave(sp);
             return;
         }
         super.clicked(slotId, button, clickType, clicker);
@@ -121,11 +155,23 @@ public class BackpackMenu extends AbstractContainerMenu {
     @Override
     public ItemStack quickMoveStack(Player p, int index) {
         if (index < 0 || index >= slots.size()) return ItemStack.EMPTY;
+        // The result slot is handled in clicked() (ingredients are
+        // consumed there); quick-moving it here would route the
+        // result to the pouch without consuming anything -- a dupe
+        // for any caller that reaches quickMoveStack directly
+        // (自迭代第9批).
+        if (index == SLOT_RESULT) return ItemStack.EMPTY;
         Slot slot = slots.get(index);
         if (!slot.hasItem()) return ItemStack.EMPTY;
         ItemStack stack = slot.getItem();
-        if (p instanceof ServerPlayer sp && !p.level().isClientSide) {
+        if (p instanceof ServerPlayer sp && !p.level().isClientSide
+                && !(sp instanceof net.minecraftforge.common.util.FakePlayer)) {
             if (PieceItems.idOf(stack).isEmpty()) return ItemStack.EMPTY;
+            // Binding curse: shift-click must not bypass mayPickup.
+            if (index < SLOT_OFFHAND && !p.isCreative()
+                    && net.minecraft.world.item.enchantment.EnchantmentHelper
+                            .hasBindingCurse(stack))
+                return ItemStack.EMPTY;
             ServerActions.routeStack(sp, stack.copy());
             // routeStack drops any pouch overflow at the feet, so the
             // slot always clears (keeping a remainder would duplicate).
@@ -145,7 +191,8 @@ public class BackpackMenu extends AbstractContainerMenu {
     @Override
     public void removed(Player p) {
         super.removed(p);
-        if (p instanceof ServerPlayer sp && !p.level().isClientSide) {
+        if (p instanceof ServerPlayer sp && !p.level().isClientSide
+                && !(sp instanceof net.minecraftforge.common.util.FakePlayer)) {
             // Crafting leftovers go to the pouch, never the vanilla inventory.
             for (int i = 0; i < craftSlots.getContainerSize(); i++) {
                 ItemStack in = craftSlots.getItem(i);

@@ -1671,4 +1671,79 @@ class CoreTest {
         assertEquals(base2 + 2, d2.swordDamage(sword2),
                 "same-kind direct materials grant once");
     }
+
+    // ---- 自迭代第9批: performance / compatibility / building / offhand / crafting ----
+    @Test void placementConsumesOnlyWhenPlacedOrShrank() {
+        assertTrue(Core.placementConsumes(true, true));
+        assertTrue(Core.placementConsumes(true, false),
+                "probe shrank: vanilla placement or consuming interaction");
+        assertTrue(Core.placementConsumes(false, true),
+                "state changed: layer stacking / placement without shrink");
+        assertFalse(Core.placementConsumes(false, false),
+                "interaction-only BlockItem must not delete a building block");
+    }
+
+    @Test void buildingClickPreferredOnlyWhenModeOnAndBlock() {
+        assertTrue(Core.buildingClickPreferred(true, true),
+                "carrot/redstone click -> building slot while placing");
+        assertFalse(Core.buildingClickPreferred(false, true),
+                "mode off keeps drag-to-grid food/material routing");
+        assertFalse(Core.buildingClickPreferred(true, false));
+        assertFalse(Core.buildingClickPreferred(false, false));
+    }
+
+    @Test void bestToolsScoresEachCandidateOnce() {
+        BackpackData d = new BackpackData();
+        for (int i = 0; i < 4; i++) {
+            Piece p = gridPiece(d, PieceKind.PICKAXE, i * 2, 0);
+            p.tier = ToolTier.IRON;
+            p.durability = p.maxDurability = 250;
+        }
+        int[] calls = {0};
+        List<Piece> best = d.bestTools(PieceKind.PICKAXE, 0, false, true,
+                p -> { calls[0]++; return p.tier.mineSpeed; });
+        assertEquals(4, calls[0],
+                "score reads enchantment NBT: exactly once per candidate");
+        assertEquals(4, best.size(), "equal score/tier keeps all, id order");
+        for (int i = 1; i < best.size(); i++)
+            assertTrue(best.get(i - 1).id < best.get(i).id);
+    }
+
+    @Test void readyAutoSwordsStrongestFirstAndEmptyWhenNoneReady() {
+        BackpackData d = new BackpackData();
+        assertTrue(d.readyAutoSwords().isEmpty());
+        Piece weak = gridPiece(d, PieceKind.SWORD, 0, 0);
+        weak.tier = ToolTier.WOOD;
+        weak.durability = weak.maxDurability = 59;
+        Piece strong = gridPiece(d, PieceKind.SWORD, 2, 0);
+        strong.tier = ToolTier.NETHERITE;
+        strong.durability = strong.maxDurability = 2031;
+        Piece cooling = gridPiece(d, PieceKind.SWORD, 4, 0);
+        cooling.tier = ToolTier.DIAMOND;
+        cooling.durability = cooling.maxDurability = 1561;
+        cooling.cooldown = 5;
+        List<Piece> ready = d.readyAutoSwords();
+        assertEquals(2, ready.size(), "cooling sword excluded");
+        assertEquals(strong.id, ready.get(0).id, "strongest first");
+        assertEquals(weak.id, ready.get(1).id);
+    }
+
+    @Test void orbitSignatureStableAndChangesWithOrbitState() {
+        BackpackData d = new BackpackData();
+        Piece sword = gridPiece(d, PieceKind.SWORD, 0, 0);
+        sword.itemId = "minecraft:iron_sword";
+        sword.durability = sword.maxDurability = 250;
+        String sig = d.orbitSignature();
+        assertEquals(sig, d.orbitSignature(), "stable when nothing changed");
+        sword.mode = ToolMode.MANUAL;
+        assertNotEquals(sig, d.orbitSignature(), "manual tool leaves orbit");
+        sword.mode = ToolMode.AUTO;
+        assertEquals(sig, d.orbitSignature());
+        sword.durability = 0;
+        assertNotEquals(sig, d.orbitSignature(), "broken state is in the signature");
+        sword.durability = 250;
+        Piece food = gridPiece(d, PieceKind.FOOD, 2, 0);
+        food.itemId = "minecraft:bread";
+        assertEquals(sig, d.orbitSignature(), "non-tools never enter the signature");
+    }
 }

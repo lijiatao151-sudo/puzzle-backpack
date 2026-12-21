@@ -183,7 +183,11 @@ public final class ClientSetup {
                     x + 6, cy + 2, w - 12, 0xFFAAAAAA);
             cy += 14;
         }
-        java.util.Map<Long, Piece> occ = d.occupancyMap(); // built once per frame
+        // Built once per frame, and only when a tool row needs it:
+        // with no grid tools the map was allocated per frame for
+        // nothing (自迭代第9批).
+        java.util.Map<Long, Piece> occ = tools.isEmpty()
+                ? java.util.Map.of() : d.occupancyMap();
         for (Piece tool : tools) {
             // small icon
             g.pose().pushPose();

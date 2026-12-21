@@ -81,6 +81,7 @@
   "screen.puzzlebackpack.hint": "%s旋转 右键模式 Alt移入收纳袋",
   "screen.puzzlebackpack.hint_alt_puzzle": "拼图块不能回收：拖到未解锁格解锁（满54/54后仅双格块可Alt回收）",
   "screen.puzzlebackpack.hint_craft_full": "合成格满了，先取走合成结果",
+  "screen.puzzlebackpack.hint_building_click": "建筑放置开：点击放入建筑槽（关掉建筑放置可拖进网格）",
   "screen.puzzlebackpack.hint_locked": "未解锁格：把托盘拼图块拖到这里放下解锁",
   "screen.puzzlebackpack.hint_split_full": "网格已满54/54：拼图块不用再拆，双格块可Alt回收",
   "screen.puzzlebackpack.hint_split_single": "1格拼图不能再拆",

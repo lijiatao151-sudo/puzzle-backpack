@@ -540,8 +540,24 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
             // Hit rect = drawn slot rect (drawSlot at sx-1, 18px).
             if (mouseX >= sx - 1 && mouseX < sx + 17 && mouseY >= sy - 1 && mouseY < sy + 17) {
                 PouchSlot s = d.pouch[i];
-                if (!s.empty())
-                    g.renderTooltip(font, PieceItems.stackOf(s.itemId, s.count, s.tag), dx, dy);
+                if (!s.empty()) {
+                    ItemStack stack = PieceItems.stackOf(s.itemId, s.count, s.tag);
+                    // Building mode ON reroutes block clicks to the
+                    // building slot (incl. edible plantables and
+                    // redstone dust); say so on hover (自迭代第9批).
+                    if (Core.buildingClickPreferred(d.buildingMode,
+                            PieceItems.isBlockItem(s.itemId))) {
+                        List<Component> lines = new ArrayList<>(
+                                getTooltipFromItem(
+                                        net.minecraft.client.Minecraft.getInstance(),
+                                        stack));
+                        lines.add(Component.translatable(
+                                "screen.puzzlebackpack.hint_building_click"));
+                        g.renderComponentTooltip(font, lines, dx, dy);
+                    } else {
+                        g.renderTooltip(font, stack, dx, dy);
+                    }
+                }
                 return true;
             }
         }
@@ -710,8 +726,14 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
             if (heldPouchSlot == pouchIdx) { clearHeld(); return true; }
             if (heldPieceId >= 0) { returnHeld(); return true; }
             PouchSlot slot = d.pouch[pouchIdx];
-            Piece preview = slot.empty() || hasShiftDown() ? null
-                    : PieceItems.toPiece(slot.itemId, -1);
+            // Building mode ON: block items (incl. edible plantables
+            // and redstone dust) click straight into the building
+            // slot instead of starting a grid drag, mirroring the
+            // server routing (自迭代第9批).
+            Piece preview = slot.empty() || hasShiftDown()
+                    || Core.buildingClickPreferred(d.buildingMode,
+                            PieceItems.isBlockItem(slot.itemId))
+                    ? null : PieceItems.toPiece(slot.itemId, -1);
             if (heldPouchSlot >= 0
                     && (preview == null || preview.kind == PieceKind.PUZZLE))
                 return true; // keep holding; only switch to a draggable slot
