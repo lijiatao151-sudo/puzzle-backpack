@@ -1034,19 +1034,43 @@ public class RuntimeEvents {
                 // the player exactly like eating it by hand.
                 if (p.kind == PieceKind.FOOD) {
                     sp.getFoodData().eat(p.nutrition, p.saturation / Math.max(1, p.nutrition) / 2.0f);
-                    FoodProperties food = PieceItems.stackOf(p.itemId, 1)
-                            .getItem().getFoodProperties();
+                    // Tagged stack: suspicious stew carries its effect
+                    // in item NBT, not FoodProperties, and the untagged
+                    // stack built here used to eat it effect-free.
+                    ItemStack foodStack = PieceItems.stackOf(p.itemId, 1, p.tag);
+                    FoodProperties food = foodStack.getItem().getFoodProperties();
                     if (food != null) {
                         for (var effect : food.getEffects()) {
                             if (rng.nextFloat() < effect.getSecond())
                                 sp.addEffect(new net.minecraft.world.effect.MobEffectInstance(effect.getFirst()));
                         }
                     }
+                    // Vanilla finishUsingItem specials auto-eat used
+                    // to skip (自迭代第8批): honey bottle cures
+                    // poison, suspicious stew applies its stored
+                    // effect (EffectId byte + EffectDuration, 160
+                    // default, exactly like SuspiciousStewItem).
+                    if ("minecraft:honey_bottle".equals(p.itemId))
+                        sp.removeEffect(MobEffects.POISON);
+                    if (foodStack.hasTag()) {
+                        var effects = foodStack.getTag()
+                                .getList("Effects", net.minecraft.nbt.Tag.TAG_COMPOUND);
+                        for (int i = 0; i < effects.size(); i++) {
+                            var entry = effects.getCompound(i);
+                            var effect = net.minecraft.world.effect.MobEffect
+                                    .byId(entry.getByte("EffectId"));
+                            if (effect != null) {
+                                int duration = entry.contains("EffectDuration", 3)
+                                        ? entry.getInt("EffectDuration") : 160;
+                                sp.addEffect(new net.minecraft.world.effect.MobEffectInstance(
+                                        effect, duration));
+                            }
+                        }
+                    }
                     if ("minecraft:chorus_fruit".equals(p.itemId)) chorusTeleport(sp);
                     sp.level().playSound(null, sp.getX(), sp.getY(), sp.getZ(),
                             SoundEvents.GENERIC_EAT, SoundSource.PLAYERS, 0.8f, 1.0f);
                     // Return the container (bowl/bottle) like vanilla eating.
-                    ItemStack foodStack = PieceItems.stackOf(p.itemId, 1);
                     if (foodStack.hasCraftingRemainingItem())
                         ServerActions.routeStack(sp, foodStack.getCraftingRemainingItem());
                     d.pieces.remove(p);
@@ -1212,6 +1236,34 @@ public class RuntimeEvents {
             double yaw = Math.toRadians(sp.getYRot());
             target.knockback(0.5 * knockback, Math.sin(yaw), -Math.cos(yaw));
         }
+        // Sweeping Edge (vanilla Player.attack, which direct hurt()
+        // bypasses): nearby living entities take 1 + ratio * damage
+        // and a 0.4 knockback. It never applied at all before
+        // (自迭代第8批). Auto sweeps obey the same category toggles
+        // and hard exclusions as the primary hit, so a sweep cannot
+        // bypass a toggled-off category; manual sweeps follow the
+        // vanilla filter. No extra durability, no kill-card heal
+        // for sweep kills (primary target only).
+        int sweeping = PieceItems.enchantLevel(sword, Enchantments.SWEEPING_EDGE);
+        if (sweeping > 0) {
+            // Vanilla ratio level/(level+1); the EnchantmentHelper
+            // variant reads the main hand, which no longer holds the
+            // sword stack at this point.
+            float sweepDamage = 1.0f
+                    + (float) sweeping / (sweeping + 1) * damage;
+            double yaw = Math.toRadians(sp.getYRot());
+            for (LivingEntity other : sp.level().getEntitiesOfClass(LivingEntity.class,
+                    target.getBoundingBox().inflate(1.0, 0.25, 1.0))) {
+                if (other == sp || other == target || !other.isAlive()
+                        || other.isSpectator() || sp.isAlliedTo(other)
+                        || other instanceof net.minecraft.world.entity.decoration.ArmorStand
+                        || other instanceof net.minecraftforge.common.util.FakePlayer
+                        || sp.distanceToSqr(other) >= 9.0) continue;
+                if (!manual && !autoTargetAllowed(sp, d, other)) continue;
+                if (other.hurt(sp.damageSources().playerAttack(sp), sweepDamage))
+                    other.knockback(0.4, Math.sin(yaw), -Math.cos(yaw));
+            }
+        }
         // ~0.5s between sword hits on one target (video), enforced by
         // timestamp because vanilla invulnerableTime alone allows
         // full-damage hits every tick once capped at 10.
@@ -1220,7 +1272,11 @@ public class RuntimeEvents {
             nextSwordHitTick.values().removeIf(t -> t <= now);
         if (target.invulnerableTime > 10) target.invulnerableTime = 10;
         spendDurability(d, sword);
-        if (wasAlive && !target.isAlive()) {
+        // Armor stands are furniture, not kills: a manual sword could
+        // place-and-break them to farm killing-card heals and the
+        // kill counter (auto already excludes them) (自迭代第8批).
+        if (wasAlive && !target.isAlive()
+                && !(target instanceof net.minecraft.world.entity.decoration.ArmorStand)) {
             d.totalKills++;
             float heal = d.killHealAmount();   // killing card (supplement)
             if (heal > 0) sp.heal(heal);
@@ -1276,6 +1332,11 @@ public class RuntimeEvents {
     private boolean autoTargetAllowed(ServerPlayer sp, BackpackData d, LivingEntity e) {
         if (e == sp || !e.isAlive() || e.isSpectator()) return false;
         if (e instanceof net.minecraft.world.entity.decoration.ArmorStand) return false;
+        // Other mods' fake players are machines, not PvP targets:
+        // they classified as TARGET_PLAYER and could be auto-attacked
+        // (and farmed for killing-card heals) with the player toggle
+        // on (自迭代第8批).
+        if (e instanceof net.minecraftforge.common.util.FakePlayer) return false;
         if (e instanceof Player other
                 && (!sp.canHarmPlayer(other) || other.getAbilities().invulnerable))
             return false;
@@ -1324,6 +1385,17 @@ public class RuntimeEvents {
         // llamas spit back when hurt; fish/squid are animals.
         if (e instanceof net.minecraft.world.entity.monster.piglin.PiglinBrute)
             return Core.TARGET_HOSTILE;
+        // Cave spiders are always hostile, but they inherit Spider's
+        // NeutralMob marker (daylight-neutral) and fell into the
+        // neutral bucket below: with neutral off / hostile on the
+        // auto sword ignored them in mineshafts (自迭代第8批).
+        if (e instanceof net.minecraft.world.entity.monster.CaveSpider)
+            return Core.TARGET_HOSTILE;
+        // Bats are ambient animals, not neutral mobs: the fallback
+        // below filed them under neutral, so the animal toggle did
+        // not govern them (自迭代第8批).
+        if (e instanceof net.minecraft.world.entity.ambient.Bat)
+            return Core.TARGET_ANIMAL;
         if (e instanceof net.minecraft.world.entity.monster.piglin.AbstractPiglin)
             return Core.TARGET_NEUTRAL;
         if (e instanceof net.minecraft.world.entity.animal.horse.Llama)

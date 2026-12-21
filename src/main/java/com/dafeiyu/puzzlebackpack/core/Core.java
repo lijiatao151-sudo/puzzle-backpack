@@ -1539,15 +1539,18 @@ public final class Core {
                     if (n == null) continue;
                     if (n.kind == PieceKind.MATERIAL) {
                         // A multi-cell tool touching one material twice
-                        // still only gains its bonus once.
-                        if (seenDirect.add(n.id) && seenKinds.add(n.material))
+                        // still only gains its bonus once. An empty
+                        // (count <= 0, corrupt) stack grants nothing.
+                        if (n.count > 0 && seenDirect.add(n.id)
+                                && seenKinds.add(n.material))
                             out.add(n.material);
                     } else if (dir < 0 && n.kind == PieceKind.MIRROR && seenMirror.add(n.id)) {
                         // Card text: copy the LEFT material gain. Only
                         // material - mirror - tool (left to right) counts;
                         // the copy stacks with direct gains and other mirrors.
                         Piece far = occ.get(key(cx - 2, cy));
-                        if (far != null && far.kind == PieceKind.MATERIAL)
+                        if (far != null && far.kind == PieceKind.MATERIAL
+                                && far.count > 0)
                             out.add(far.material);
                     }
                 }
@@ -1666,10 +1669,13 @@ public final class Core {
          * (perpetual gear: neighbouring tools reduce each other).
          */
         public void onToolTriggered(Piece tool) {
-            // Only a working tool triggers: disabled / broken / non-tool
-            // pieces never cut neighbours or reset their own cooldown
-            // (same out-of-the-loop rule the hourglass applies).
-            if (tool == null || !tool.isTool() || tool.mode == ToolMode.DISABLED
+            // Only a working grid tool triggers: disabled / broken /
+            // non-tool / non-grid pieces never cut neighbours or reset
+            // their own cooldown (same out-of-the-loop rule the
+            // hourglass applies; a stranded tray tool triggering used
+            // to reset its cooldown for free, 自迭代第8批).
+            if (tool == null || !tool.isTool() || !tool.inGrid
+                    || tool.mode == ToolMode.DISABLED
                     || tool.broken()) return;
             Map<Long, Piece> occ = occupancyMap(); // one map for the whole trigger
             tool.cooldown = effectiveCooldown(tool, occ);

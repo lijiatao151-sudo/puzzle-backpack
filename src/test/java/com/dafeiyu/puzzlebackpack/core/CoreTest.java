@@ -1608,4 +1608,67 @@ class CoreTest {
         double s1 = Core.orbitAngle(0.0, 0, 1, 4, false);
         assertEquals(Math.PI / 2, s1 - s0, 1e-9);
     }
+
+    private static int testPieceSeq = 5000;
+    private static Piece gridPiece(BackpackData d, PieceKind kind, int x, int y) {
+        Piece p = new Piece(testPieceSeq++, kind);
+        p.inGrid = true; p.x = x; p.y = y;
+        d.pieces.add(p);
+        return p;
+    }
+
+    // ---- 自迭代第8批: target categories / buff system ----
+    @Test void nonGridToolTriggerDoesNotResetCooldownOrCutGear() {
+        BackpackData d = new BackpackData();
+        Piece trig = gridPiece(d, PieceKind.SWORD, 4, 2);
+        gridPiece(d, PieceKind.GEAR, 3, 2);
+        Piece other = gridPiece(d, PieceKind.SWORD, 2, 2);
+        trig.cooldown = 77; other.cooldown = 100;
+        trig.inGrid = false; // stranded tray tool
+        d.onToolTriggered(trig);
+        assertEquals(77, trig.cooldown, "non-grid trigger must not reset its cooldown");
+        assertEquals(100, other.cooldown, "non-grid trigger must not cut through the gear");
+    }
+
+    @Test void emptyMaterialStackGrantsNoBonusDirectOrMirrored() {
+        BackpackData d = new BackpackData();
+        Piece sword = gridPiece(d, PieceKind.SWORD, 4, 2);
+        int base = d.swordDamage(sword);
+        Piece iron = gridPiece(d, PieceKind.MATERIAL, 3, 2);
+        iron.material = Material.IRON; iron.count = 0;
+        assertEquals(base, d.swordDamage(sword), "count-0 material grants nothing");
+        iron.count = 1;
+        assertEquals(base + 2, d.swordDamage(sword), "count-1 material grants +2");
+
+        BackpackData d2 = new BackpackData();
+        Piece sword2 = gridPiece(d2, PieceKind.SWORD, 4, 2);
+        int base2 = d2.swordDamage(sword2);
+        Piece far = gridPiece(d2, PieceKind.MATERIAL, 2, 2);
+        far.material = Material.IRON; far.count = 0;
+        gridPiece(d2, PieceKind.MIRROR, 3, 2);
+        assertEquals(base2, d2.swordDamage(sword2), "mirror copies nothing from an empty stack");
+        far.count = 5;
+        assertEquals(base2 + 2, d2.swordDamage(sword2), "mirror copies the iron gain");
+    }
+
+    @Test void mirrorCopyStacksWithDirectSameMaterial() {
+        BackpackData d = new BackpackData();
+        Piece sword = gridPiece(d, PieceKind.SWORD, 4, 2);
+        int base = d.swordDamage(sword);
+        Piece far = gridPiece(d, PieceKind.MATERIAL, 2, 2);
+        far.material = Material.IRON;
+        gridPiece(d, PieceKind.MIRROR, 3, 2);
+        Piece direct = gridPiece(d, PieceKind.MATERIAL, 5, 2);
+        direct.material = Material.IRON;
+        assertEquals(base + 4, d.swordDamage(sword),
+                "direct iron +2 and mirror-copied iron +2 stack");
+        // Two direct irons (both rows, same kind) still grant once.
+        BackpackData d2 = new BackpackData();
+        Piece sword2 = gridPiece(d2, PieceKind.SWORD, 4, 2);
+        int base2 = d2.swordDamage(sword2);
+        Piece a = gridPiece(d2, PieceKind.MATERIAL, 3, 2); a.material = Material.IRON;
+        Piece b = gridPiece(d2, PieceKind.MATERIAL, 5, 3); b.material = Material.IRON;
+        assertEquals(base2 + 2, d2.swordDamage(sword2),
+                "same-kind direct materials grant once");
+    }
 }
