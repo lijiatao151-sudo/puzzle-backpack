@@ -57,7 +57,7 @@ public final class ServerActions {
     }
 
     public static int routeStack(ServerPlayer player, ItemStack stack) {
-        if (stack.isEmpty()) return 0;
+        if (stack.isEmpty() || PieceItems.idOf(stack).isEmpty()) return 0;
         BackpackData d = PlayerData.get(player);
         int remainder = d.pouchAdd(PieceItems.idOf(stack), stack.getCount(),
                 stack.getMaxStackSize(), remainingDurability(stack));
@@ -71,13 +71,14 @@ public final class ServerActions {
 
     /** Route without dropping overflow (pickup / world drops stay in world). */
     public static int routeStackNoDrop(ServerPlayer player, ItemStack stack) {
-        if (stack.isEmpty()) return 0;
+        if (stack.isEmpty() || PieceItems.idOf(stack).isEmpty()) return 0;
         BackpackData d = PlayerData.get(player);
         return d.pouchAdd(PieceItems.idOf(stack), stack.getCount(),
                 stack.getMaxStackSize(), remainingDurability(stack));
     }
 
     public static void openBackpack(ServerPlayer player) {
+        if (!player.isAlive()) return;
         NetworkHooks.openScreen(player, new MenuProvider() {
             @Override public Component getDisplayName() {
                 return Component.translatable("screen.puzzlebackpack.backpack");
@@ -91,9 +92,38 @@ public final class ServerActions {
 
     private static final java.util.Map<UUID, Long> LAST_SYNC_REQUEST =
             new java.util.concurrent.ConcurrentHashMap<>();
+    private static final java.util.Map<UUID, Long> LAST_ACTION =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** Forget per-player rate-limit state on logout. */
+    public static void onLogout(ServerPlayer player) {
+        LAST_SYNC_REQUEST.remove(player.getUUID());
+        LAST_ACTION.remove(player.getUUID());
+    }
 
     public static void handle(ServerPlayer player, ActionPacket p) {
         BackpackData d = PlayerData.get(player);
+        // Grid/pouch/tray edits are only legitimate with the menu open;
+        // a hacked client must not rearrange state from anywhere.
+        boolean menuAction = switch (p.action) {
+            case MOVE_PIECE, PIECE_TO_TRAY, PIECE_TO_POUCH, SPLIT_PUZZLE,
+                 PLACE_PUZZLE, CYCLE_MODE, TOGGLE_TARGET, POUCH_CLICK,
+                 BUILDING_CLICK -> true;
+            default -> false;
+        };
+        if (menuAction && !(player.containerMenu instanceof BackpackMenu)) {
+            ModNetwork.sync(player);
+            return;
+        }
+        // Light rate limit on state-changing actions (legit clicks are
+        // far slower than this; it only stops packet floods).
+        if (p.action != ModNetwork.Action.REQUEST_SYNC
+                && p.action != ModNetwork.Action.OPEN_BACKPACK) {
+            long now = player.level().getGameTime();
+            Long last = LAST_ACTION.get(player.getUUID());
+            if (last != null && now - last < 1) return;
+            LAST_ACTION.put(player.getUUID(), now);
+        }
         boolean changed = false;
         switch (p.action) {
             case OPEN_BACKPACK -> {
@@ -282,6 +312,10 @@ public final class ServerActions {
 
     private static boolean buildingClick(ServerPlayer player, BackpackData d) {
         if (d.buildingCount <= 0) return false;
+        if (!PieceItems.isBlockItem(d.buildingItemId)) {
+            d.buildingCount = 0; d.buildingItemId = "";
+            return true;
+        }
         ItemStack stack = PieceItems.stackOf(d.buildingItemId, d.buildingCount);
         int remainder = d.pouchAdd(d.buildingItemId, d.buildingCount,
                 stack.isEmpty() ? 64 : stack.getMaxStackSize());

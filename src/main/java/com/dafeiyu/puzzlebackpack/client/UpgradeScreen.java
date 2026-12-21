@@ -27,6 +27,10 @@ import java.util.List;
 public class UpgradeScreen extends Screen {
     private static final int W = 372, H = 232;
     private static final int CARD_W = 116, CARD_H = 146, CARD_Y = 44;
+    /** One choice per sync: blocks double-clicks eating two upgrades. */
+    private boolean choiceSent = false;
+    private int pendingWhenSent = -1;
+    private int offerWhenSent = -1;
 
     public UpgradeScreen() {
         super(Component.translatable("screen.puzzlebackpack.upgrade"));
@@ -54,6 +58,26 @@ public class UpgradeScreen extends Screen {
         // dimmed background, no panel behind the cards
         g.fill(0, 0, width, height, 0xB0000000);
         BackpackData d = ClientData.get();
+        if (choiceSent && (d.pendingUpgrades != pendingWhenSent || d.offerCount != offerWhenSent))
+            choiceSent = false;
+        // Scale the whole layout down on small windows / high GUI scale
+        // so cards never slide off-screen.
+        float fit = Math.min(1.0f, Math.min((float) width / (W + 8), (float) height / (H + 8)));
+        if (fit < 1.0f) {
+            g.pose().pushPose();
+            g.pose().translate(width / 2.0f, height / 2.0f, 0);
+            g.pose().scale(fit, fit, 1.0f);
+            g.pose().translate(-width / 2.0f, -height / 2.0f, 0);
+            renderCards(g, mouseX, mouseY, d);
+            g.pose().popPose();
+            super.render(g, mouseX, mouseY, partial);
+            return;
+        }
+        renderCards(g, mouseX, mouseY, d);
+        super.render(g, mouseX, mouseY, partial);
+    }
+
+    private void renderCards(GuiGraphics g, int mouseX, int mouseY, BackpackData d) {
         int x = (width - W) / 2, y = (height - H) / 2;
 
         int from = Math.max(1, d.level - Math.max(1, d.pendingUpgrades));
@@ -117,12 +141,16 @@ public class UpgradeScreen extends Screen {
 
         Component hint = Component.translatable("screen.puzzlebackpack.upgrade_hint");
         g.drawString(font, hint, width / 2 - font.width(hint) / 2, ry + 28, 0xFFAAAAAA, true);
-
-        super.render(g, mouseX, mouseY, partial);
     }
 
     @Override
     public boolean mouseClicked(double mx, double my, int button) {
+        if (button != 0 || choiceSent) return super.mouseClicked(mx, my, button);
+        float fit = Math.min(1.0f, Math.min((float) width / (W + 8), (float) height / (H + 8)));
+        if (fit < 1.0f) {
+            mx = width / 2.0 + (mx - width / 2.0) / fit;
+            my = height / 2.0 + (my - height / 2.0) / fit;
+        }
         BackpackData d = ClientData.get();
         int x = (width - W) / 2, y = (height - H) / 2;
         List<UpgradeCard> choices = d.upgradeChoices();
@@ -130,6 +158,9 @@ public class UpgradeScreen extends Screen {
             int cx = x + 6 + i * (CARD_W + 6), cy = y + CARD_Y;
             if (mx >= cx && mx < cx + CARD_W && my >= cy && my < cy + CARD_H) {
                 ModNetwork.sendAction(new ActionPacket(Action.CHOOSE_UPGRADE, choices.get(i).ordinal(), 0, 0, 0));
+                choiceSent = true;
+                pendingWhenSent = d.pendingUpgrades;
+                offerWhenSent = d.offerCount;
                 if (d.pendingUpgrades <= 1) onClose();
                 return true;
             }
@@ -137,6 +168,9 @@ public class UpgradeScreen extends Screen {
         int rw = 150, rx = width / 2 - rw / 2, ry = y + CARD_Y + CARD_H + 10;
         if (mx >= rx && mx < rx + rw && my >= ry && my < ry + 22) {
             ModNetwork.sendAction(new ActionPacket(Action.REROLL));
+            choiceSent = true;
+            pendingWhenSent = d.pendingUpgrades;
+            offerWhenSent = d.offerCount;
             return true;
         }
         return super.mouseClicked(mx, my, button);

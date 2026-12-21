@@ -35,6 +35,7 @@ import net.minecraftforge.event.entity.player.AttackEntityEvent;
 import net.minecraftforge.event.entity.player.PlayerInteractEvent;
 import net.minecraftforge.event.entity.player.PlayerXpEvent;
 import net.minecraftforge.event.level.BlockEvent;
+import net.minecraftforge.eventbus.api.EventPriority;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
 import net.minecraftforge.registries.ForgeRegistries;
 
@@ -57,6 +58,7 @@ public class RuntimeEvents {
         }
     }
     private final Map<UUID, LastBreak> lastBreak = new HashMap<>();
+    private final Set<UUID> pendingSave = new HashSet<>();
 
     // ---------- lifecycle ----------
     @SubscribeEvent
@@ -70,7 +72,11 @@ public class RuntimeEvents {
 
     @SubscribeEvent
     public void onLogout(PlayerEvent.PlayerLoggedOutEvent e) {
-        if (e.getEntity() instanceof ServerPlayer sp) PlayerData.onLogout(sp);
+        if (e.getEntity() instanceof ServerPlayer sp) {
+            PlayerData.onLogout(sp);
+            ServerActions.onLogout(sp);
+            lastBreak.remove(sp.getUUID());
+        }
     }
 
     @SubscribeEvent
@@ -107,9 +113,11 @@ public class RuntimeEvents {
     }
 
     // ---------- drops into the pouch ----------
-    @SubscribeEvent
+    @SubscribeEvent(priority = EventPriority.LOWEST)
     public void onPickup(EntityItemPickupEvent e) {
-        if (!(e.getEntity() instanceof ServerPlayer sp) || sp.isCreative()) return;
+        if (e.isCanceled()) return;
+        if (!(e.getEntity() instanceof ServerPlayer sp) || sp.isCreative()
+                || sp.isSpectator() || !sp.isAlive()) return;
         ItemEntity entity = e.getItem();
         ItemStack stack = entity.getItem();
         int before = stack.getCount();
@@ -125,8 +133,9 @@ public class RuntimeEvents {
         if (remainder < before) ServerActions.syncAndSave(sp); // pouch full: no churn
     }
 
-    @SubscribeEvent
+    @SubscribeEvent(priority = EventPriority.LOWEST)
     public void onLivingDrops(LivingDropsEvent e) {
+        if (e.isCanceled()) return;
         Entity killer = e.getSource().getEntity();
         if (!(killer instanceof ServerPlayer sp) || sp.isCreative()) return;
         Iterator<ItemEntity> it = e.getDrops().iterator();
@@ -157,12 +166,20 @@ public class RuntimeEvents {
             if (lb.kind == PieceKind.PICKAXE && isOre(lb.state)) bonus = d.minerBonus;
             if (lb.kind == PieceKind.AXE && lb.state.is(BlockTags.LOGS)) bonus = d.harvestBonus;
             if (bonus > 0) {
-                ItemStack extra = mainDrop.copy();
-                extra.setCount(bonus);
-                ServerActions.routeStack(sp, extra);
+                int left = bonus;
+                while (left > 0) {
+                    ItemStack extra = mainDrop.copy();
+                    int put = Math.min(64, left);
+                    extra.setCount(put);
+                    ServerActions.routeStack(sp, extra);
+                    left -= put;
+                }
             }
         }
-        ServerActions.syncAndSave(sp);
+        // Several drop entities can spawn for one block; sync now and
+        // let the player tick persist once instead of saving per drop.
+        ModNetwork.sync(sp);
+        pendingSave.add(sp.getUUID());
     }
 
     private boolean isOre(BlockState state) {
@@ -200,7 +217,8 @@ public class RuntimeEvents {
 
     @SubscribeEvent
     public void onBreakSpeed(PlayerEvent.BreakSpeed e) {
-        if (!(e.getEntity() instanceof ServerPlayer sp) || sp.isCreative()) return;
+        if (!(e.getEntity() instanceof ServerPlayer sp) || sp.isCreative()
+                || sp.isSpectator()) return;
         PieceKind kind = requiredKind(e.getState());
         if (kind == null) return;
         BackpackData d = PlayerData.get(sp);
@@ -211,7 +229,8 @@ public class RuntimeEvents {
 
     @SubscribeEvent
     public void onHarvestCheck(PlayerEvent.HarvestCheck e) {
-        if (!(e.getEntity() instanceof ServerPlayer sp) || sp.isCreative()) return;
+        if (!(e.getEntity() instanceof ServerPlayer sp) || sp.isCreative()
+                || sp.isSpectator()) return;
         BlockState state = e.getTargetBlock();
         PieceKind kind = requiredKind(state);
         if (kind == null) return;
@@ -223,9 +242,11 @@ public class RuntimeEvents {
         e.setCanHarvest(tool != null && tool.tier.ordinal() >= needed);
     }
 
-    @SubscribeEvent
+    @SubscribeEvent(priority = EventPriority.LOWEST)
     public void onBlockBreak(BlockEvent.BreakEvent e) {
-        if (!(e.getPlayer() instanceof ServerPlayer sp) || sp.isCreative()) return;
+        if (e.isCanceled()) return; // protection mods win, no tool spent
+        if (!(e.getPlayer() instanceof ServerPlayer sp) || sp.isCreative()
+                || sp.isSpectator()) return;
         PieceKind kind = requiredKind(e.getState());
         if (kind == null) return;
         BackpackData d = PlayerData.get(sp);
@@ -243,9 +264,16 @@ public class RuntimeEvents {
     }
 
     // ---------- building slot placement (B toggle, right-click like main hand) ----------
-    @SubscribeEvent
+    @SubscribeEvent(priority = EventPriority.LOWEST)
     public void onRightClickBlock(PlayerInteractEvent.RightClickBlock e) {
-        if (!(e.getEntity() instanceof ServerPlayer sp) || sp.isCreative()) return;
+        if (e.isCanceled()) return;
+        // Main hand only: the offhand event would double-place.
+        if (e.getHand() != InteractionHand.MAIN_HAND) return;
+        if (!(e.getEntity() instanceof ServerPlayer sp) || sp.isCreative()
+                || sp.isSpectator() || !sp.isAlive()) return;
+        // Like a vanilla main-hand block: right-clicking an interactive
+        // block (chest/door/button...) uses it; sneak to place against it.
+        if (!sp.isShiftKeyDown() && isInteractive(sp.level().getBlockState(e.getPos()))) return;
         BackpackData d = PlayerData.get(sp);
         // A bucket in the offhand is manual-use: let vanilla handle it.
         if (sp.getOffhandItem().getItem() instanceof BucketItem) return;
@@ -263,13 +291,29 @@ public class RuntimeEvents {
         }
     }
 
+    /** Blocks a vanilla right-click would use instead of placing against. */
+    private boolean isInteractive(BlockState state) {
+        net.minecraft.world.level.block.Block b = state.getBlock();
+        return state.hasBlockEntity()
+                || b instanceof net.minecraft.world.level.block.DoorBlock
+                || b instanceof net.minecraft.world.level.block.TrapDoorBlock
+                || b instanceof net.minecraft.world.level.block.FenceGateBlock
+                || b instanceof net.minecraft.world.level.block.ButtonBlock
+                || b instanceof net.minecraft.world.level.block.LeverBlock
+                || b instanceof net.minecraft.world.level.block.BedBlock
+                || b instanceof net.minecraft.world.level.block.NoteBlock
+                || b instanceof net.minecraft.world.level.block.CraftingTableBlock
+                || b instanceof net.minecraft.world.level.block.AnvilBlock;
+    }
+
     // ---------- per-tick runtime ----------
     @SubscribeEvent
     public void onPlayerTick(TickEvent.PlayerTickEvent e) {
         if (e.phase != TickEvent.Phase.END || !(e.player instanceof ServerPlayer sp)) return;
         BackpackData d = PlayerData.get(sp);
         d.tickCooldowns();
-        if (sp.isCreative() || sp.isSpectator()) return;
+        if (pendingSave.remove(sp.getUUID())) PlayerData.save(sp);
+        if (sp.isCreative() || sp.isSpectator() || !sp.isAlive()) return;
         long time = sp.level().getGameTime();
         boolean dirty = false;
 
@@ -292,7 +336,10 @@ public class RuntimeEvents {
         // and no pickiness: any edible, spider eye included, effects apply)
         if (time % 20 == 0 && sp.getFoodData().getFoodLevel() <= 14) {
             for (Piece p : new ArrayList<>(d.gridPieces())) {
-                if (p.kind == PieceKind.FOOD) {
+                // Chorus fruit teleports when eaten by hand; auto-eating
+                // it without the teleport would silently eat the effect.
+                if (p.kind == PieceKind.FOOD
+                        && !"minecraft:chorus_fruit".equals(p.itemId)) {
                     sp.getFoodData().eat(p.nutrition, p.saturation / Math.max(1, p.nutrition) / 2.0f);
                     FoodProperties food = PieceItems.stackOf(p.itemId, 1)
                             .getItem().getFoodProperties();
@@ -302,6 +349,9 @@ public class RuntimeEvents {
                                 sp.addEffect(new net.minecraft.world.effect.MobEffectInstance(effect.getFirst()));
                         }
                     }
+                    if ("minecraft:honey_bottle".equals(p.itemId))
+                        ServerActions.routeStack(sp,
+                                new ItemStack(net.minecraft.world.item.Items.GLASS_BOTTLE));
                     d.pieces.remove(p);
                     d.totalEaten++;
                     dirty = true;
@@ -325,10 +375,9 @@ public class RuntimeEvents {
         if (dirty) {
             ServerActions.syncAndSave(sp);
         } else if (time % 20 == 0) {
-            ModNetwork.sync(sp);   // heartbeat sync, no save churn
-        } else if (time % 4 == 0 && d.gridPieces().stream()
-                .anyMatch(p -> p.isTool() && p.cooldown > 0)) {
-            ModNetwork.sync(sp);   // smooth HUD cooldown bars, no save churn
+            // 1s correction sync; the client ticks cooldowns locally
+            // between syncs so bars stay smooth without packet churn.
+            ModNetwork.sync(sp);
         }
     }
 
@@ -351,11 +400,15 @@ public class RuntimeEvents {
     /** MANUAL sword: swings when the player attacks, never by itself. */
     @SubscribeEvent
     public void onAttackEntity(AttackEntityEvent e) {
-        if (!(e.getEntity() instanceof ServerPlayer sp) || sp.isCreative()) return;
+        if (!(e.getEntity() instanceof ServerPlayer sp) || sp.isCreative()
+                || sp.isSpectator() || !sp.isAlive()) return;
         if (!(e.getTarget() instanceof LivingEntity target) || !target.isAlive()) return;
         BackpackData d = PlayerData.get(sp);
+        boolean hasSword = false;
         for (Piece sword : d.gridPieces()) {
-            if (sword.kind == PieceKind.SWORD && !sword.broken() && sword.cooldown <= 0
+            if (sword.kind != PieceKind.SWORD) continue;
+            hasSword = true;
+            if (!sword.broken() && sword.cooldown <= 0
                     && sword.mode == ToolMode.MANUAL) {
                 swordHit(sp, d, sword, target);
                 e.setCanceled(true);   // no extra vanilla fist damage
@@ -363,6 +416,9 @@ public class RuntimeEvents {
                 return;
             }
         }
+        // Strict division: with a sword in the grid, bare-fist clicks do
+        // not bypass its cooldown/mode. Without any sword, fists work.
+        if (hasSword) e.setCanceled(true);
     }
 
     private LivingEntity findTarget(ServerPlayer sp, BackpackData d) {
@@ -371,6 +427,9 @@ public class RuntimeEvents {
         double bestDist = Double.MAX_VALUE;
         for (LivingEntity e : sp.level().getEntitiesOfClass(LivingEntity.class, box)) {
             if (e == sp || !e.isAlive() || e.isSpectator()) continue;
+            if (e instanceof net.minecraft.world.entity.decoration.ArmorStand) continue;
+            if (sp.distanceToSqr(e) > 36.0) continue; // 6-block reach cap
+            if (e instanceof Player other && !sp.canHarmPlayer(other)) continue;
             // The pet toggle is about other pets; never attack your own.
             if (e instanceof TamableAnimal t && sp.getUUID().equals(t.getOwnerUUID())) continue;
             int cat = category(e, sp);
@@ -398,8 +457,8 @@ public class RuntimeEvents {
         if (lastBreak.size() > 64) lastBreak.values().removeIf(lb -> now - lb.tick > 100);
         for (Map.Entry<UUID, LastBreak> en : lastBreak.entrySet()) {
             LastBreak lb = en.getValue();
-            if (now - lb.tick > 5) continue;
-            if (drop.blockPosition().distSqr(lb.pos) > 4) continue;
+            if (now - lb.tick > 3) continue;
+            if (drop.blockPosition().distSqr(lb.pos) > 2) continue;
             if (e.getLevel() instanceof net.minecraft.server.level.ServerLevel sl
                     && sl.getPlayerByUUID(en.getKey()) instanceof ServerPlayer sp
                     && !sp.isCreative()) {

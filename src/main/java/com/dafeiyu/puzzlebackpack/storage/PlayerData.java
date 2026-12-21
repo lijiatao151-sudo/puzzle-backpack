@@ -43,11 +43,15 @@ public final class PlayerData {
         if (d != null) save(player, d);
     }
 
-    /** Death clone: copy persisted tag from the old body, drop stale cache. */
+    /** Death clone: copy only our key (never clobber other mods' data). */
     public static void onClone(ServerPlayer original, ServerPlayer clone) {
         save(original);
-        CompoundTag persisted = original.getPersistentData().getCompound(Player.PERSISTED_NBT_TAG);
-        clone.getPersistentData().put(Player.PERSISTED_NBT_TAG, persisted.copy());
+        CompoundTag origPersisted = original.getPersistentData()
+                .getCompound(Player.PERSISTED_NBT_TAG);
+        CompoundTag cloneRoot = clone.getPersistentData();
+        CompoundTag clonePersisted = cloneRoot.getCompound(Player.PERSISTED_NBT_TAG);
+        clonePersisted.put(KEY, origPersisted.getCompound(KEY).copy());
+        cloneRoot.put(Player.PERSISTED_NBT_TAG, clonePersisted);
         CACHE.remove(clone.getUUID());
     }
 

@@ -404,4 +404,87 @@ class CoreTest {
         assertTrue(d.useDurability(sword, 50));
         assertEquals(before - 1, sword.durability);
     }
+
+    @Test void hugeOrbValueDoesNotOverflow() {
+        BackpackData d = BackpackData.createStarter(1);
+        int gained = d.addExperienceFromOrb(Integer.MAX_VALUE);
+        assertTrue(gained > 0);
+        assertTrue(d.level <= 10000);
+        assertTrue(d.xp >= 0);
+        assertTrue(d.pendingUpgrades <= 10000);
+        assertEquals(0, d.addExperienceFromOrb(-5));
+        assertEquals(0, d.addExperienceFromOrb(0));
+    }
+
+    @Test void rotationPreservesCellCountForAllKinds() {
+        for (PieceKind kind : PieceKind.values())
+            for (int size = 1; size <= 2; size++) {
+                int base = Core.baseCells(kind, size).size();
+                for (int r = 0; r < 4; r++)
+                    assertEquals(base, Core.rotatedCells(kind, size, r).size(),
+                            kind + " rot " + r);
+                // rotation values outside 0..3 wrap
+                assertEquals(base, Core.rotatedCells(kind, size, 7).size());
+                assertEquals(base, Core.rotatedCells(kind, size, -1).size());
+            }
+    }
+
+    @Test void mirrorCopyStacksWithDirectGain() {
+        BackpackData d = new BackpackData();
+        d.initialized = true;
+        d.unlockFirstCells(54);
+        // iron - mirror - sword - iron : direct +2 and mirrored +2
+        Piece ironL = new Piece(1, PieceKind.MATERIAL); ironL.material = Material.IRON;
+        ironL.inGrid = true; ironL.x = 1; ironL.y = 1;
+        Piece mirror = new Piece(2, PieceKind.MIRROR); mirror.inGrid = true; mirror.x = 2; mirror.y = 1;
+        Piece sword = new Piece(3, PieceKind.SWORD); sword.inGrid = true; sword.x = 3; sword.y = 1;
+        Piece ironR = new Piece(4, PieceKind.MATERIAL); ironR.material = Material.IRON;
+        ironR.inGrid = true; ironR.x = 4; ironR.y = 1;
+        d.pieces.addAll(List.of(ironL, mirror, sword, ironR));
+        assertEquals(ToolTier.WOOD.swordDamage + 4, d.swordDamage(sword));
+    }
+
+    @Test void invalidCountsAndIdsAreRejected() {
+        BackpackData d = BackpackData.createStarter(1);
+        assertNull(d.addMaterialCount(Material.COAL, "minecraft:coal", 0));
+        assertNull(d.addMaterialCount(Material.COAL, "minecraft:coal", -10));
+        assertNull(d.addMaterialCount(Material.NONE, "minecraft:stone", 5));
+        assertEquals(5, d.pouchAdd("", 5, 64));
+        assertEquals(5, d.pouchAdd("minecraft:stone", 5, 0));
+        assertEquals(0, d.pouchAdd("minecraft:stone", -3, 64));
+        assertFalse(d.pouchCanFit("", 1, 64));
+        assertFalse(d.pouchConsume("minecraft:stone", 0));
+        assertEquals(5, d.buildingAdd("", 5));
+        assertEquals(0, d.buildingAdd("minecraft:stone", -1));
+        assertEquals(0, d.buildingCount);
+        assertFalse(d.canPlace(null, 2, 1, 0));
+    }
+
+    @Test void targetMaskSanitizerStripsGarbage() {
+        assertEquals(Core.DEFAULT_TARGET_MASK, Core.sanitizeTargetMask(Core.DEFAULT_TARGET_MASK));
+        assertEquals(Core.ALL_TARGET_BITS, Core.sanitizeTargetMask(-1));
+        assertEquals(0, Core.sanitizeTargetMask(0));
+        assertEquals(Core.TARGET_PET, Core.sanitizeTargetMask(Core.TARGET_PET | 0x4000));
+    }
+
+    @Test void killingCardCapsAndLeavesPool() {
+        BackpackData d = BackpackData.createStarter(9);
+        d.level = Core.KILLING_MIN_LEVEL;
+        d.killingStacks = 99;
+        assertEquals(5.0f, d.killHealAmount());
+        for (int i = 0; i < 50; i++) {
+            d.offerCount = i;
+            assertFalse(d.upgradeChoices().contains(UpgradeCard.KILLING));
+        }
+    }
+
+    @Test void pityCounterNeverExceedsTwo() {
+        BackpackData d = BackpackData.createStarter(1);
+        d.unlockFirstCells(54); // expansion unavailable: offers never contain it
+        for (int i = 0; i < 5; i++) {
+            d.pendingUpgrades = 1;
+            assertTrue(d.chooseUpgrade(d.upgradeChoices().get(0)));
+            assertTrue(d.choicesSinceExpansion <= 2);
+        }
+    }
 }

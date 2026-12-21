@@ -75,7 +75,8 @@ public class BackpackMenu extends AbstractContainerMenu {
     public void clicked(int slotId, int button, ClickType clickType, Player clicker) {
         // Taking the crafting result routes output into the pouch / tray
         // instead of the cursor, so nothing lands in the vanilla inventory.
-        if (slotId == SLOT_RESULT && clicker instanceof ServerPlayer sp && !sp.level().isClientSide) {
+        if (slotId == SLOT_RESULT && clicker instanceof ServerPlayer sp
+                && !sp.level().isClientSide && !sp.isCreative()) {
             ItemStack result = resultSlots.getItem(0);
             if (!result.isEmpty()) {
                 ServerActions.routeStack(sp, result.copy());
@@ -111,7 +112,10 @@ public class BackpackMenu extends AbstractContainerMenu {
     }
 
     @Override
-    public boolean stillValid(Player p) { return true; }
+    public boolean stillValid(Player p) {
+        // Menu dies with the player; it is not tied to a block position.
+        return p.isAlive();
+    }
 
     @Override
     public void removed(Player p) {

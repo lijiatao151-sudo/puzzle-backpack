@@ -60,6 +60,9 @@ public final class ClientSetup {
     public static final KeyMapping KEY_BUILDING = new KeyMapping(
             "key.puzzlebackpack.building", InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_B,
             "key.categories.puzzlebackpack");
+    public static final KeyMapping KEY_ROTATE = new KeyMapping(
+            "key.puzzlebackpack.rotate", InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_R,
+            "key.categories.puzzlebackpack");
 
     private ClientSetup() {}
 
@@ -80,6 +83,7 @@ public final class ClientSetup {
         e.register(KEY_BACKPACK);
         e.register(KEY_UPGRADE);
         e.register(KEY_BUILDING);
+        e.register(KEY_ROTATE);
     }
 
     private static void registerOverlays(RegisterGuiOverlaysEvent e) {
@@ -118,7 +122,8 @@ public final class ClientSetup {
     /** Dark translucent bottom-right panel (video HUD). */
     private static void drawCooldownPanel(Minecraft mc, net.minecraft.client.gui.GuiGraphics g,
                                           BackpackData d, int screenW, int screenH) {
-        List<Piece> allTools = d.gridPieces().stream().filter(Piece::isTool).toList();
+        List<Piece> allTools = new java.util.ArrayList<>();
+        for (Piece p : d.gridPieces()) if (p.isTool()) allTools.add(p);
         // Late game can hold 27 swords; cap rows so the panel stays on screen.
         int maxRows = Math.max(4, (screenH - 90) / 14);
         List<Piece> tools = allTools.size() > maxRows ? allTools.subList(0, maxRows) : allTools;
@@ -213,9 +218,10 @@ public final class ClientSetup {
         if (mc.player == null || mc.level == null) return;
         BackpackData d = ClientData.get();
         if (!d.initialized) return;
-        List<Piece> swords = d.gridPieces().stream()
-                .filter(p -> p.kind == PieceKind.SWORD && p.mode == ToolMode.AUTO && !p.broken())
-                .toList();
+        List<Piece> swords = new java.util.ArrayList<>();
+        for (Piece p : d.gridPieces())
+            if (p.kind == PieceKind.SWORD && p.mode == ToolMode.AUTO && !p.broken())
+                swords.add(p);
         if (swords.isEmpty()) return;
 
         float partial = e.getPartialTick();
@@ -248,6 +254,9 @@ public final class ClientSetup {
     /** Vanilla E inventory must never appear; open the puzzle backpack instead. */
     @SubscribeEvent
     public void onScreenOpening(ScreenEvent.Opening e) {
+        Minecraft mc = Minecraft.getInstance();
+        // Creative players keep the vanilla creative inventory.
+        if (mc.player != null && mc.player.isCreative()) return;
         if (e.getScreen() instanceof InventoryScreen) {
             e.setCanceled(true);
             ModNetwork.sendAction(new ActionPacket(Action.OPEN_BACKPACK));
@@ -261,13 +270,14 @@ public final class ClientSetup {
         if (e.phase == TickEvent.Phase.START) {
             // F: pre-empt the vanilla main/offhand swap (no usable hotbar);
             // swap offhand with the pouch on the server instead.
-            while (mc.options.keySwapOffhand.consumeClick()) {
-                if (mc.screen == null) {
+            if (mc.screen == null) {
+                while (mc.options.keySwapOffhand.consumeClick()) {
                     ModNetwork.sendAction(new ActionPacket(Action.SWAP_OFFHAND));
                 }
             }
             return;
         }
+        if (!mc.isPaused()) ClientData.tickLocal();
         while (KEY_BACKPACK.consumeClick()) {
             // If bound to the same key as vanilla inventory, the
             // ScreenEvent.Opening intercept already opens our screen.
@@ -289,5 +299,11 @@ public final class ClientSetup {
                         turningOn ? "hud.puzzlebackpack.building_on" : "hud.puzzlebackpack.building_off"), true);
             }
         }
+    }
+
+    /** Drop the mirrored state when leaving a world/server. */
+    @SubscribeEvent
+    public void onLoggingOut(net.minecraftforge.client.event.ClientPlayerNetworkEvent.LoggingOut e) {
+        ClientData.reset();
     }
 }

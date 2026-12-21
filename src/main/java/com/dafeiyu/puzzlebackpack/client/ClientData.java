@@ -12,4 +12,14 @@ public final class ClientData {
     public static void update(CompoundTag tag) {
         if (tag != null) data = DataNbt.read(tag);
     }
+    /** Forget everything on logout so a new server never shows stale HUD. */
+    public static void reset() { data = new BackpackData(); }
+    /**
+     * Tick cooldowns locally between server syncs so HUD bars stay smooth
+     * without a sync packet every few ticks; the server copy overwrites
+     * this mirror on every sync and stays authoritative.
+     */
+    public static void tickLocal() {
+        if (data.initialized) data.tickCooldowns();
+    }
 }

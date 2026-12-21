@@ -13,7 +13,6 @@ import net.minecraft.client.gui.screens.inventory.InventoryScreen;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.item.ItemStack;
-import org.lwjgl.glfw.GLFW;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -74,20 +73,23 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
                 drawSlot(g, x + UiLayout.CRAFT_X - 1 + c * 18, y + UiLayout.CRAFT_Y - 1 + r * 18);
         g.drawString(font, "→", x + UiLayout.CRAFT_X + 40, y + UiLayout.RESULT_Y + 4, UiLayout.TEXT, false);
         drawSlot(g, x + UiLayout.RESULT_X - 1, y + UiLayout.RESULT_Y - 1);
-        g.drawString(font, Component.translatable("screen.puzzlebackpack.craft_hint"),
-                x + UiLayout.CRAFT_X, y + 5, UiLayout.TEXT, false);
+        drawFit(g, Component.translatable("screen.puzzlebackpack.craft_hint"),
+                x + UiLayout.CRAFT_X, y + 5, UiLayout.LEFT_W - UiLayout.CRAFT_X - 4, UiLayout.TEXT);
         // offhand slot + label
         drawSlot(g, x + UiLayout.OFFHAND_X - 1, y + UiLayout.OFFHAND_Y - 1);
-        g.drawString(font, Component.translatable("screen.puzzlebackpack.offhand"),
-                x + UiLayout.OFFHAND_X + 20, y + UiLayout.OFFHAND_Y, UiLayout.TEXT, false);
-        g.drawString(font, Component.translatable("screen.puzzlebackpack.offhand_f"),
-                x + UiLayout.OFFHAND_X + 20, y + UiLayout.OFFHAND_Y + 10, UiLayout.TEXT, false);
+        drawFit(g, Component.translatable("screen.puzzlebackpack.offhand"),
+                x + UiLayout.OFFHAND_X + 20, y + UiLayout.OFFHAND_Y,
+                UiLayout.LEFT_W - UiLayout.OFFHAND_X - 24, UiLayout.TEXT);
+        drawFit(g, Component.translatable("screen.puzzlebackpack.offhand_f"),
+                x + UiLayout.OFFHAND_X + 20, y + UiLayout.OFFHAND_Y + 10,
+                UiLayout.LEFT_W - UiLayout.OFFHAND_X - 24, UiLayout.TEXT);
 
         // title row directly above the grid: name, unlocked/54, XP bar, Lv.
         int ty = y + UiLayout.TITLE_Y;
-        g.drawString(font, Component.translatable("screen.puzzlebackpack.grid_title",
-                d.unlockedCount(), Core.GRID_CELLS), x + 8, ty, UiLayout.TEXT, false);
-        int barX = x + 112, barW = 44;
+        Component gridTitle = Component.translatable("screen.puzzlebackpack.grid_title",
+                d.unlockedCount(), Core.GRID_CELLS);
+        drawFit(g, gridTitle, x + 8, ty, 104, UiLayout.TEXT);
+        int barX = x + 116, barW = 40;
         g.fill(barX, ty + 2, barX + barW, ty + 7, 0xFF373737);
         int need = Math.max(1, d.xpForNextLevel());
         g.fill(barX, ty + 2, barX + Math.min(barW, barW * d.xp / need), ty + 7, 0xFF7CFC00);
@@ -97,13 +99,30 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
         drawRightPanel(g, x, y, d);
 
         Component hint = Component.translatable("screen.puzzlebackpack.hint");
-        g.drawString(font, hint, x + UiLayout.LEFT_W / 2 - font.width(hint) / 2,
-                y + UiLayout.HINT_Y, UiLayout.TEXT, false);
+        drawFitCentered(g, hint, x + UiLayout.LEFT_W / 2, y + UiLayout.HINT_Y,
+                UiLayout.LEFT_W - 8, UiLayout.TEXT);
         if (d.pendingUpgrades > 0) {
             Component pending = Component.translatable("screen.puzzlebackpack.pending", d.pendingUpgrades);
             g.drawString(font, pending, x + UiLayout.LEFT_W / 2 - font.width(pending) / 2,
                     y + UiLayout.PENDING_Y, 0xFFB03A2E, false);
         }
+    }
+
+    /** Draw text scaled down when it would overflow its box (long locales). */
+    private void drawFit(GuiGraphics g, Component text, int x, int y, int maxW, int color) {
+        int w = font.width(text);
+        if (w <= maxW) { g.drawString(font, text, x, y, color, false); return; }
+        float scale = (float) maxW / w;
+        g.pose().pushPose();
+        g.pose().translate(x, y, 0);
+        g.pose().scale(scale, scale, 1.0f);
+        g.drawString(font, text, 0, 0, color, false);
+        g.pose().popPose();
+    }
+
+    private void drawFitCentered(GuiGraphics g, Component text, int cx, int y, int maxW, int color) {
+        int w = Math.min(font.width(text), maxW);
+        drawFit(g, text, cx - w / 2, y, maxW, color);
     }
 
     private void drawPanel(GuiGraphics g, int x, int y, int w, int h) {
@@ -129,7 +148,8 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
                     g.fill(cx, cy, cx + UiLayout.CELL, cy + UiLayout.CELL, UiLayout.SLOT_BG);
                 } else {
                     g.fill(cx, cy, cx + UiLayout.CELL, cy + UiLayout.CELL, UiLayout.LOCKED_BG);
-                    g.drawString(font, "+", cx + 6, cy + 5, 0xFF8A8A8A, false);
+                    g.drawString(font, "+", cx + (UiLayout.CELL - font.width("+")) / 2,
+                            cy + 5, 0xFF8A8A8A, false);
                 }
                 g.fill(cx, cy, cx + UiLayout.CELL, cy + 1, UiLayout.SLOT_DARK);
                 g.fill(cx, cy, cx + 1, cy + UiLayout.CELL, UiLayout.SLOT_DARK);
@@ -260,8 +280,8 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
             }
         }
         Component trayHint = Component.translatable("screen.puzzlebackpack.tray_hint");
-        g.drawString(font, trayHint, rx + UiLayout.RIGHT_W / 2 - font.width(trayHint) / 2,
-                y + UiLayout.TRAY_HINT_Y, UiLayout.TEXT, false);
+        drawFitCentered(g, trayHint, rx + UiLayout.RIGHT_W / 2,
+                y + UiLayout.TRAY_HINT_Y, UiLayout.RIGHT_W - 4, UiLayout.TEXT);
 
         drawTargets(g, x, y, d);
     }
@@ -282,8 +302,8 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
             g.fill(bx, by + UiLayout.TARGET_BTN_H - 1, bx + UiLayout.TARGET_BTN_W,
                     by + UiLayout.TARGET_BTN_H, UiLayout.PANEL_DARK);
             Component label = Component.translatable("screen.puzzlebackpack.target." + TARGET_KEYS[i]);
-            g.drawString(font, label, bx + UiLayout.TARGET_BTN_W / 2 - font.width(label) / 2,
-                    by + 3, UiLayout.TEXT_LIGHT, true);
+            drawFitCentered(g, label, bx + UiLayout.TARGET_BTN_W / 2, by + 3,
+                    UiLayout.TARGET_BTN_W - 2, UiLayout.TEXT_LIGHT);
         }
     }
 
@@ -304,6 +324,8 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
         Piece hovered = pieceAtMouse(mouseX, mouseY);
         if (hovered != null && heldPieceId < 0) {
             g.renderComponentTooltip(font, tooltipFor(hovered), mouseX, mouseY);
+        } else if (heldPieceId < 0 && pouchTooltip(g, mouseX, mouseY)) {
+            // pouch / building / target hover handled inside
         } else {
             renderTooltip(g, mouseX, mouseY);
         }
@@ -318,8 +340,11 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
                             : data().canPlace(p, cell[0], cell[1], heldRotation);
                     int gx0 = leftPos + UiLayout.GRID_X, gy0 = topPos + UiLayout.GRID_Y;
                     for (int[] c : Core.rotatedCells(p.kind, p.puzzleSize, heldRotation)) {
-                        int cx = gx0 + (cell[0] + c[0]) * UiLayout.CELL;
-                        int cy = gy0 + (cell[1] + c[1]) * UiLayout.CELL;
+                        int gc = cell[0] + c[0], gr = cell[1] + c[1];
+                        if (gc < 0 || gr < 0 || gc >= UiLayout.GRID_COLS || gr >= UiLayout.GRID_ROWS)
+                            continue; // preview never paints outside the grid
+                        int cx = gx0 + gc * UiLayout.CELL;
+                        int cy = gy0 + gr * UiLayout.CELL;
                         g.fill(cx + 1, cy + 1, cx + UiLayout.CELL - 1, cy + UiLayout.CELL - 1,
                                 ok ? 0x6600FF00 : 0x66FF0000);
                     }
@@ -328,6 +353,44 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
                 drawPiece(g, gx, gy, p, 0, 0, heldRotation);
             }
         }
+    }
+
+    /** Hover tooltips for the non-slot right-panel areas. */
+    private boolean pouchTooltip(GuiGraphics g, int mouseX, int mouseY) {
+        BackpackData d = data();
+        for (int i = 0; i < Core.POUCH_SLOTS; i++) {
+            int sx = leftPos + UiLayout.POUCH_X + (i % 3) * 18;
+            int sy = topPos + UiLayout.POUCH_Y + (i / 3) * 18;
+            if (mouseX >= sx && mouseX < sx + 18 && mouseY >= sy && mouseY < sy + 18) {
+                PouchSlot s = d.pouch[i];
+                if (!s.empty())
+                    g.renderTooltip(font, PieceItems.stackOf(s.itemId, s.count), mouseX, mouseY);
+                return true;
+            }
+        }
+        int bx = leftPos + UiLayout.BUILDING_X, by = topPos + UiLayout.BUILDING_Y;
+        if (mouseX >= bx && mouseX < bx + 18 && mouseY >= by && mouseY < by + 18) {
+            if (d.buildingCount > 0)
+                g.renderTooltip(font, PieceItems.stackOf(d.buildingItemId, d.buildingCount),
+                        mouseX, mouseY);
+            return true;
+        }
+        for (int i = 0; i < 5; i++) {
+            int[] pos = targetButtonPos(i);
+            int tx = leftPos + pos[0], ty = topPos + pos[1];
+            if (mouseX >= tx && mouseX < tx + UiLayout.TARGET_BTN_W
+                    && mouseY >= ty && mouseY < ty + UiLayout.TARGET_BTN_H) {
+                boolean on = (d.autoTargetMask & TARGET_BITS[i]) != 0;
+                g.renderComponentTooltip(font, List.of(
+                        Component.translatable("screen.puzzlebackpack.targets"),
+                        Component.translatable("screen.puzzlebackpack.target." + TARGET_KEYS[i]),
+                        Component.translatable(on
+                                ? "screen.puzzlebackpack.building_on"
+                                : "screen.puzzlebackpack.building_off_short")), mouseX, mouseY);
+                return true;
+            }
+        }
+        return false;
     }
 
     private List<Component> tooltipFor(Piece p) {
@@ -344,6 +407,8 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
                 lines.add(Component.translatable("tooltip.puzzlebackpack.mode."
                         + p.mode.name().toLowerCase()));
                 lines.add(Component.literal(p.durability + " / " + p.maxDurability));
+                lines.add(Component.translatable("tooltip.puzzlebackpack.cooldown",
+                        String.format("%.1f", data().effectiveCooldown(p) / 20.0f)));
             }
             case GEAR -> lines.add(Component.translatable("tooltip.puzzlebackpack.gear"));
             case HOURGLASS -> lines.add(Component.translatable("tooltip.puzzlebackpack.hourglass"));
@@ -407,6 +472,12 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
                 ModNetwork.sendAction(new ActionPacket(Action.TOGGLE_TARGET, TARGET_BITS[i], 0, 0, 0));
                 return true;
             }
+        }
+        // While holding a piece, pouch/building clicks do nothing
+        // (place it or put it back first) instead of firing actions.
+        if (heldPieceId >= 0 && button == 0 && mx >= leftPos + UiLayout.RIGHT_X
+                && my < topPos + UiLayout.TRAY_Y - 12) {
+            return true;
         }
         // pouch
         for (int i = 0; i < Core.POUCH_SLOTS; i++) {
@@ -491,6 +562,7 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
 
     @Override
     public boolean mouseScrolled(double mx, double my, double delta) {
+        if (delta == 0) return super.mouseScrolled(mx, my, delta);
         int tx = leftPos + UiLayout.RIGHT_X, ty = topPos + UiLayout.TRAY_Y;
         if (mx >= tx && mx < tx + UiLayout.RIGHT_W && my >= ty - 12 && my < ty + UiLayout.TRAY_PER_PAGE * UiLayout.TRAY_STEP) {
             List<Piece> tray = data().trayPieces();
@@ -503,19 +575,20 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
 
     @Override
     public boolean keyPressed(int key, int scan, int mods) {
-        if (key == GLFW.GLFW_KEY_R) {
+        // Respect the player's own key bindings instead of hardcoding.
+        if (ClientSetup.KEY_ROTATE.matches(key, scan)) {
             if (heldPieceId >= 0) heldRotation = (heldRotation + 1) & 3;
             return true;
         }
-        if (key == GLFW.GLFW_KEY_F) {
+        if (minecraft != null && minecraft.options.keySwapOffhand.matches(key, scan)) {
             ModNetwork.sendAction(new ActionPacket(Action.SWAP_OFFHAND));
             return true;
         }
-        if (key == GLFW.GLFW_KEY_B) {
+        if (ClientSetup.KEY_BUILDING.matches(key, scan)) {
             ModNetwork.sendAction(new ActionPacket(Action.TOGGLE_BUILDING_MODE));
             return true;
         }
-        if (key == GLFW.GLFW_KEY_G && data().pendingUpgrades > 0) {
+        if (ClientSetup.KEY_UPGRADE.matches(key, scan) && data().pendingUpgrades > 0) {
             minecraft.setScreen(new UpgradeScreen());
             return true;
         }

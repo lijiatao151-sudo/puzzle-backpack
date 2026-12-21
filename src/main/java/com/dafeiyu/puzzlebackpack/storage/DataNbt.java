@@ -86,9 +86,9 @@ public final class DataNbt {
         if (t == null || t.isEmpty()) return d;
         int version = t.getInt("Version");
         d.initialized = t.getBoolean("Initialized");
-        d.level = Math.max(1, t.getInt("Level"));
-        d.xp = Math.max(0, t.getInt("Xp"));
-        d.pendingUpgrades = Math.max(0, t.getInt("Pending"));
+        d.level = Math.max(1, Math.min(10000, t.getInt("Level")));
+        d.xp = Math.max(0, Math.min(1000000, t.getInt("Xp")));
+        d.pendingUpgrades = Math.max(0, Math.min(10000, t.getInt("Pending")));
         // Unlocked cells: v3 bitmask, v2 rectangle stage, v1 capacity count.
         if (version >= 3 && t.contains("UnlockedMask")) {
             d.setUnlockedMask(t.getLong("UnlockedMask"));
@@ -100,37 +100,43 @@ public final class DataNbt {
         } else if (d.initialized) {
             d.unlockStarterShape();
         }
-        d.speedBonusPercent = Math.max(0, t.getInt("SpeedBonus"));
+        if (d.initialized && d.unlockedCount() < Core.START_UNLOCKED) {
+            // Corrupt/legacy mask: guarantee at least the starter cells.
+            BackpackData starter = new BackpackData();
+            starter.unlockStarterShape();
+            for (int i = 0; i < Core.GRID_CELLS; i++)
+                if (starter.unlocked[i]) d.unlocked[i] = true;
+        }
+        d.speedBonusPercent = Math.max(0, Math.min(100000, t.getInt("SpeedBonus")));
         if (version < 3 && d.speedBonusPercent >= 50) {
             // Old card was +50% per stack; keep the stack count at +5% each.
             d.speedBonusPercent = (d.speedBonusPercent / 50) * 5
                     + (d.speedBonusPercent % 50);
         }
         d.vitality = Math.max(0, Math.min(20, t.getInt("Vitality"))); // 60 hp cap
-        d.bladeBonus = Math.max(0, t.getInt("Blade"));
-        d.minerBonus = Math.max(0, t.getInt("Miner"));
-        d.harvestBonus = Math.max(0, t.getInt("Harvest"));
+        d.bladeBonus = Math.max(0, Math.min(100000, t.getInt("Blade")));
+        d.minerBonus = Math.max(0, Math.min(1000, t.getInt("Miner")));
+        d.harvestBonus = Math.max(0, Math.min(1000, t.getInt("Harvest")));
         d.frugalPercent = Math.max(0, Math.min(80, t.getInt("Frugal")));
-        d.killingStacks = Math.max(0, t.getInt("Killing"));
-        d.autoTargetMask = (t.contains("TargetMask") ? t.getInt("TargetMask") : Core.DEFAULT_TARGET_MASK)
-                & (Core.TARGET_HOSTILE | Core.TARGET_NEUTRAL | Core.TARGET_ANIMAL
-                        | Core.TARGET_PLAYER | Core.TARGET_PET);
+        d.killingStacks = Math.max(0, Math.min(5, t.getInt("Killing")));
+        d.autoTargetMask = Core.sanitizeTargetMask(
+                t.contains("TargetMask") ? t.getInt("TargetMask") : Core.DEFAULT_TARGET_MASK);
         if (version < 3) d.autoTargetMask |= Core.TARGET_PET; // corrected default
         d.buildingMode = t.getBoolean("BuildingMode");
         d.nextPieceId = Math.max(1, t.getInt("NextPieceId"));
         d.offerSeed = t.getLong("OfferSeed");
         d.offerCount = Math.max(0, t.getInt("OfferCount"));
-        d.choicesSinceExpansion = Math.max(0, t.getInt("Pity"));
-        d.tickCounter = t.getLong("TickCounter");
+        d.choicesSinceExpansion = Math.max(0, Math.min(2, t.getInt("Pity")));
+        d.tickCounter = Math.max(0, t.getLong("TickCounter"));
         d.buildingItemId = t.getString("BuildingItem");
         d.buildingCount = Math.max(0, Math.min(Core.BUILDING_MAX, t.getInt("BuildingCount")));
         if (d.buildingCount == 0) d.buildingItemId = "";
-        d.totalKills = t.getLong("Kills");
-        d.totalBlocks = t.getLong("Blocks");
-        d.totalEaten = t.getLong("Eaten");
+        d.totalKills = Math.max(0, t.getLong("Kills"));
+        d.totalBlocks = Math.max(0, t.getLong("Blocks"));
+        d.totalEaten = Math.max(0, t.getLong("Eaten"));
 
         ListTag pieces = t.getList("Pieces", Tag.TAG_COMPOUND);
-        for (int i = 0; i < pieces.size(); i++) {
+        for (int i = 0; i < Math.min(pieces.size(), 512); i++) {
             CompoundTag pt = pieces.getCompound(i);
             Piece p = new Piece();
             p.id = pt.getInt("Id");
@@ -140,13 +146,16 @@ public final class DataNbt {
             try { p.mode = ToolMode.valueOf(pt.getString("Mode")); } catch (Exception e) { p.mode = ToolMode.AUTO; }
             p.x = pt.getInt("X"); p.y = pt.getInt("Y"); p.rotation = pt.getInt("Rot") & 3;
             p.inGrid = pt.getBoolean("InGrid");
-            p.maxDurability = Math.max(0, pt.getInt("MaxDur"));
+            p.maxDurability = Math.max(0, Math.min(1000000, pt.getInt("MaxDur")));
+            if (p.isTool() && p.maxDurability <= 0) p.maxDurability = p.tier.durability;
             p.durability = Math.max(0, Math.min(p.maxDurability, pt.getInt("Dur")));
-            p.cooldown = Math.max(0, pt.getInt("Cd"));
+            p.cooldown = Math.max(0, Math.min(72000, pt.getInt("Cd")));
             p.puzzleSize = Math.max(1, Math.min(2, pt.getInt("PuzzleSize")));
-            p.count = Math.max(1, pt.getInt("Count"));
-            p.nutrition = pt.contains("Nutrition") ? pt.getInt("Nutrition") : 5;
-            p.saturation = pt.contains("Saturation") ? pt.getFloat("Saturation") : 6.0f;
+            p.count = Math.max(1, Math.min(999999, pt.getInt("Count")));
+            p.nutrition = Math.max(0, Math.min(100,
+                    pt.contains("Nutrition") ? pt.getInt("Nutrition") : 5));
+            float sat = pt.contains("Saturation") ? pt.getFloat("Saturation") : 6.0f;
+            p.saturation = Float.isFinite(sat) ? Math.max(0f, Math.min(100f, sat)) : 6.0f;
             p.itemId = pt.getString("Item");
             // Duplicate ids (corrupt/merged saves) get fresh ids so byId stays unambiguous.
             if (p.id <= 0 || d.byId(p.id) != null) p.id = d.nextPieceId;
@@ -161,8 +170,9 @@ public final class DataNbt {
             CompoundTag st = pouch.getCompound(i);
             d.pouch[i].itemId = st.getString("Item");
             d.pouch[i].count = Math.max(0, Math.min(64, st.getInt("Count")));
-            d.pouch[i].durability = st.contains("Dur") ? st.getInt("Dur") : -1;
-            if (d.pouch[i].count <= 0) d.pouch[i].clear();
+            int dur = st.contains("Dur") ? st.getInt("Dur") : -1;
+            d.pouch[i].durability = dur < 0 ? -1 : Math.min(1000000, dur);
+            if (d.pouch[i].count <= 0 || d.pouch[i].itemId.isEmpty()) d.pouch[i].clear();
         }
         return d;
     }

@@ -17,7 +17,10 @@ public final class PieceItems {
 
     public static Item itemOf(String id) {
         if (id == null || id.isEmpty()) return Items.AIR;
-        Item item = ForgeRegistries.ITEMS.getValue(new ResourceLocation(id));
+        // Corrupt saves may hold invalid ids; never throw on render/route.
+        ResourceLocation rl = ResourceLocation.tryParse(id);
+        if (rl == null) return Items.AIR;
+        Item item = ForgeRegistries.ITEMS.getValue(rl);
         return item == null ? Items.AIR : item;
     }
 
@@ -48,7 +51,7 @@ public final class PieceItems {
     /**
      * Convert one pouch item into a tray piece, or null if it cannot become
      * a piece (gold ingots stay currency, blocks go to the building slot).
-     * Note: pouch stores id+count only, so tool durability resets on convert.
+     * Tool durability is restored by the caller from the pouch slot.
      */
     public static Piece toPiece(String itemId, int newId) {
         Item item = itemOf(itemId);
@@ -74,7 +77,12 @@ public final class PieceItems {
         }
         if (p == null) return null;
         p.tier = tierOf(item, itemId);
-        if (p.isTool()) { p.maxDurability = p.tier.durability; p.durability = p.maxDurability; }
+        if (p.isTool()) {
+            // Real item durability (gold/modded tools differ from tier table).
+            int maxDamage = new ItemStack(item).getMaxDamage();
+            p.maxDurability = maxDamage > 0 ? maxDamage : p.tier.durability;
+            p.durability = p.maxDurability;
+        }
         p.itemId = itemId;
         return p;
     }
