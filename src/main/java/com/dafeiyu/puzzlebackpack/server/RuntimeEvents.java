@@ -337,7 +337,7 @@ public class RuntimeEvents {
             // other player for 20 ticks at a time, and freeing a
             // pouch slot still waited out the delay. Vanilla sets
             // no delay when the inventory is full either; the retry
-            // next tick is a 6-slot scan and the notice is throttled
+            // next tick is an 8-slot scan and the notice is throttled
             // separately (自迭代第5批).
         }
         // Coalesce like block drops: walking over a pile of item

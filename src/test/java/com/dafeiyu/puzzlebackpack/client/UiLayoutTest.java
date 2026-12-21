@@ -56,7 +56,7 @@ class UiLayoutTest {
     }
 
     @Test void rightPanelSectionsStackWithoutOverlap() {
-        int[] pouch = rect(UiLayout.POUCH_X - 1, UiLayout.POUCH_Y - 1, 54, 36);
+        int[] pouch = rect(UiLayout.POUCH_X - 1, UiLayout.POUCH_Y - 1, 72, 36);
         int[] building = rect(UiLayout.BUILDING_X - 1, UiLayout.BUILDING_Y - 1, 18, 18);
         int[] tray = rect(UiLayout.TRAY_X, UiLayout.TRAY_Y,
                 UiLayout.TRAY_ENTRY_W, UiLayout.TRAY_PER_PAGE * UiLayout.TRAY_STEP - 2);
@@ -169,6 +169,54 @@ class UiLayoutTest {
         assertEquals(50, UiLayout.durabilityPercent(125, 250));
         assertEquals(100, UiLayout.durabilityPercent(250, 250));
         assertEquals(0, UiLayout.durabilityPercent(10, 0));
+    }
+
+
+
+
+    /** Split click area: gaps between tray entries still hit a row. */
+    @Test void trayRowAtCoversGaps() {
+        assertEquals(0, UiLayout.trayRowAt(0));
+        assertEquals(0, UiLayout.trayRowAt(UiLayout.TRAY_ENTRY_H)); // gap
+        assertEquals(1, UiLayout.trayRowAt(UiLayout.TRAY_STEP));
+        assertEquals(2, UiLayout.trayRowAt(2 * UiLayout.TRAY_STEP + 5));
+        assertEquals(-1, UiLayout.trayRowAt(3 * UiLayout.TRAY_STEP));
+        assertEquals(-1, UiLayout.trayRowAt(-1));
+    }
+
+    /** 0.11.0: pouch is 8 slots in a 4x2 that fits the right panel. */
+    @Test void pouchIsEightSlotsFourByTwo() {
+        assertEquals(8, Core.POUCH_SLOTS);
+        assertTrue(UiLayout.POUCH_X + 4 * 18 <= UiLayout.PANEL_W);
+        assertTrue(UiLayout.POUCH_Y + 2 * 18 <= UiLayout.POUCH_PANEL_H);
+        assertEquals(0, Core.BackpackData.pouchDropCount(0, false));
+        assertEquals(1, Core.BackpackData.pouchDropCount(64, false));
+        assertEquals(64, Core.BackpackData.pouchDropCount(64, true));
+        assertEquals(1, Core.BackpackData.pouchDropCount(1, true));
+    }
+
+    /** 0.11.0: dark upgrade cards fit, rarity palette readable. */
+    @Test void upgradeCardsFitAndPaletteReadable() {
+        int rowW = 3 * UiLayout.UP_CARD_W + 2 * UiLayout.UP_CARD_GAP;
+        assertTrue(rowW <= UiLayout.UP_W);
+        assertEquals((UiLayout.UP_W - rowW) / 2, UiLayout.upgradeCardX(0, 3));
+        assertEquals(UiLayout.UP_W - (UiLayout.upgradeCardX(2, 3) + UiLayout.UP_CARD_W),
+                UiLayout.upgradeCardX(0, 3));
+        assertTrue(UiLayout.UP_CARD_Y + UiLayout.UP_CARD_H < UiLayout.UP_REROLL_Y);
+        assertTrue(UiLayout.UP_REROLL_Y + UiLayout.UP_REROLL_H < UiLayout.UP_HINT_Y);
+        assertTrue(UiLayout.UP_HINT_Y + 9 <= UiLayout.UP_H);
+        assertTrue(UiLayout.UP_BTN_Y + UiLayout.UP_BTN_H < UiLayout.UP_CARD_H);
+        assertTrue(UiLayout.UP_SHORT_Y + 9 < UiLayout.UP_BTN_Y);
+        for (Rarity r : Rarity.values()) {
+            // dark card, white name + rarity label readable on it
+            assertTrue(luminance(UiLayout.upgradeCardBgBottom(r)) < 0.05, r.name());
+            assertTrue(contrast(0xFFFFFFFF, UiLayout.upgradeCardBgBottom(r)) >= 7.0, r.name());
+            assertTrue(contrast(UiLayout.upgradeRarityText(r),
+                    UiLayout.upgradeCardBgTop(r)) >= 4.5, r.name());
+            assertNotEquals(UiLayout.upgradeCardBgTop(r), UiLayout.upgradeCardBorder(r));
+        }
+        // epic is the deep-purple frame card
+        assertEquals(0xFF2E1A47, UiLayout.upgradeCardBgTop(Rarity.EPIC));
     }
 
     private static double luminance(int argb) {

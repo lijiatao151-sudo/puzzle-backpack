@@ -2,6 +2,7 @@ package com.dafeiyu.puzzlebackpack.client;
 
 import com.dafeiyu.puzzlebackpack.PuzzleBackpackMod;
 import com.dafeiyu.puzzlebackpack.core.Core.BackpackData;
+import com.dafeiyu.puzzlebackpack.core.Core.Rarity;
 import com.dafeiyu.puzzlebackpack.core.Core.UpgradeCard;
 import com.dafeiyu.puzzlebackpack.network.ModNetwork;
 import com.dafeiyu.puzzlebackpack.network.ModNetwork.Action;
@@ -16,20 +17,21 @@ import net.minecraft.world.item.Items;
 import java.util.List;
 
 /**
- * Upgrade three-choice screen (G, video layout): dimmed background,
- * title "背包升级 Lv.X→Y", three light cards with a rarity colour bar +
- * rarity text on top, a big (48px) icon, name and a one-line short
- * summary; the full description and current value live in the hover
- * tooltip so the card face stays uncluttered. Click a card directly
- * (no select button). Bottom gold ingot x2 reroll button (pouch gold
- * count in its tooltip) and the Esc/G hint. The subtitle only shows
- * when the expansion pity has triggered or several upgrades are
- * pending; ordinary pity progress is not displayed.
+ * Upgrade three-choice screen (G), styled after the video frame the
+ * user supplied: dimmed background, green "Lv.X -> Y" line, big white
+ * title with sparkle ornaments, gold "choose a reward" line, three
+ * vertical DARK cards tinted by rarity (epic = deep purple) with a
+ * glowing border, corner ornaments, rarity text between rules, a big
+ * haloed pixel icon, name, one-line summary and a select button at
+ * the card foot. Clicking the card or its button (or pressing 1/2/3)
+ * chooses; hover lifts the card and brightens its border. The full
+ * description and current value live in the hover tooltip. Bottom:
+ * gold ingot x2 reroll bar and the Esc/G hint.
  */
 public class UpgradeScreen extends Screen {
-    private static final int W = 372, H = 208;
-    private static final int CARD_W = 116, CARD_H = 112, CARD_Y = 44;
-    private static final int REROLL_W = 140;
+    private static final int W = UiLayout.UP_W, H = UiLayout.UP_H;
+    private static final int CARD_W = UiLayout.UP_CARD_W, CARD_H = UiLayout.UP_CARD_H;
+    private static final int CARD_Y = UiLayout.UP_CARD_Y;
     /** One choice per sync: blocks double-clicks eating two upgrades. */
     private boolean choiceSent = false;
     private int pendingWhenSent = -1;
@@ -40,11 +42,6 @@ public class UpgradeScreen extends Screen {
     private int snapshotOffer = -1;
 
     private List<UpgradeCard> choices(BackpackData d) {
-        // Refresh on a new offerCount AND when the server-issued
-        // snapshot differs from what is on screen (e.g. the first
-        // group was generated client-side before the server issued
-        // its own): keying on offerCount alone kept showing the
-        // wrong cards after a rejected click (自迭代第2批).
         if (snapshot == null || d.offerCount != snapshotOffer
                 || (d.issuedOffer != null && !d.issuedOffer.equals(snapshot))) {
             snapshot = d.upgradeChoices();
@@ -57,10 +54,8 @@ public class UpgradeScreen extends Screen {
         super(Component.translatable("screen.puzzlebackpack.upgrade"));
     }
 
-    /** Card row centred as a group (render + click share this). */
     private static int cardX(int x, int i, int count) {
-        int rowW = count * CARD_W + Math.max(0, count - 1) * 6;
-        return x + (W - rowW) / 2 + i * (CARD_W + 6);
+        return x + UiLayout.upgradeCardX(i, count);
     }
 
     private Item icon(UpgradeCard card) {
@@ -82,8 +77,7 @@ public class UpgradeScreen extends Screen {
 
     @Override
     public void render(GuiGraphics g, int mouseX, int mouseY, float partial) {
-        // dimmed background, no panel behind the cards
-        g.fill(0, 0, width, height, 0xB0000000);
+        g.fill(0, 0, width, height, 0xC0000000);
         BackpackData d = ClientData.get();
         if (d.pendingUpgrades <= 0) { onClose(); return; }
         if (choiceSent && (d.pendingUpgrades != pendingWhenSent
@@ -92,8 +86,6 @@ public class UpgradeScreen extends Screen {
                         && !d.issuedOffer.equals(snapshot))
                 || System.currentTimeMillis() - choiceSentAtMs > 2000))
             choiceSent = false;
-        // Scale the whole layout down on small windows / high GUI scale
-        // so cards never slide off-screen.
         float fit = UiLayout.fitScale(width, height, W + 8, H + 8);
         List<Component> tooltip;
         if (fit < 1.0f) {
@@ -109,14 +101,10 @@ public class UpgradeScreen extends Screen {
             tooltip = renderCards(g, mouseX, mouseY, d);
         }
         super.render(g, mouseX, mouseY, partial);
-        // Tooltip last and OUTSIDE the fit-scaled pose, at the real
-        // mouse position, so it stays full-size and flips on-screen
-        // correctly instead of inheriting the card scaling.
         if (tooltip != null && !tooltip.isEmpty())
             g.renderComponentTooltip(font, wrapTooltip(tooltip), mouseX, mouseY);
     }
 
-    /** Vanilla tooltips do not wrap; wrap every line to 220px. */
     private List<Component> wrapTooltip(List<Component> lines) {
         List<Component> out = new java.util.ArrayList<>();
         for (Component line : lines) {
@@ -130,69 +118,52 @@ public class UpgradeScreen extends Screen {
         return out;
     }
 
-    /** Draws the screen; returns the hover tooltip lines, if any. */
     private List<Component> renderCards(GuiGraphics g, int mouseX, int mouseY, BackpackData d) {
         List<Component> tooltip = null;
         int x = (width - W) / 2, y = (height - H) / 2;
+        int cxMid = width / 2;
 
+        // Header (video frame): green Lv line, big white title with
+        // sparkles, gold pick line.
         int from = Math.max(1, d.level - Math.max(1, d.pendingUpgrades));
-        Component title = Component.translatable("screen.puzzlebackpack.upgrade_title", from, from + 1);
-        drawFitCentered(g, title, width / 2, y + 8, W - 8, 0xFFFFFFFF);
+        drawFitCentered(g, Component.translatable(
+                        "screen.puzzlebackpack.upgrade_level", from, from + 1),
+                cxMid, y + 2, W - 8, 0xFF6FEF8B);
+        Component title = Component.translatable("screen.puzzlebackpack.upgrade");
+        drawScaledCentered(g, title, cxMid, y + 13, 1.9f, W - 60, 0xFFFFFFFF);
+        int titleHalf = (int) (font.width(title) * 1.9f / 2);
+        drawSparkle(g, cxMid - titleHalf - 18, y + 24, 0xFFFFD75E);
+        drawSparkle(g, cxMid + titleHalf + 18, y + 24, 0xFFFFD75E);
+        drawSparkle(g, cxMid - titleHalf - 30, y + 32, 0xFFB8A86A);
+        drawSparkle(g, cxMid + titleHalf + 30, y + 32, 0xFFB8A86A);
+        drawFitCentered(g, Component.translatable("screen.puzzlebackpack.upgrade_pick"),
+                cxMid, y + 36, W - 8, 0xFFFFD75E);
+        // Pity / pending note stays a small line above the cards.
         boolean expansionAvailable = d.unlockedCount() + d.trayPuzzleCells()
                 < com.dafeiyu.puzzlebackpack.core.Core.GRID_CELLS;
         boolean pityReady = d.choicesSinceExpansion >= 2 && expansionAvailable;
-        // Subtitle only when there is something to say: a triggered
-        // pity and/or several pending upgrades. Ordinary pity
-        // progress stays hidden to keep the header clean.
         Component subtitle = pityReady && d.pendingUpgrades > 1
-                ? Component.translatable("screen.puzzlebackpack.pity_ready_pending",
-                        d.pendingUpgrades)
-                : pityReady
-                ? Component.translatable("screen.puzzlebackpack.pity_ready")
+                ? Component.translatable("screen.puzzlebackpack.pity_ready_pending", d.pendingUpgrades)
+                : pityReady ? Component.translatable("screen.puzzlebackpack.pity_ready")
                 : d.pendingUpgrades > 1
-                ? Component.translatable("screen.puzzlebackpack.pity_pending",
-                        d.pendingUpgrades)
+                ? Component.translatable("screen.puzzlebackpack.pity_pending", d.pendingUpgrades)
                 : null;
         if (subtitle != null)
-            drawFitCentered(g, subtitle, width / 2, y + 22, W - 8, 0xFFCCCCCC);
+            drawFitCentered(g, subtitle, cxMid, y + 47, W - 8, 0xFF9AD1FF);
 
         List<UpgradeCard> choices = choices(d);
         for (int i = 0; i < choices.size(); i++) {
             UpgradeCard card = choices.get(i);
             int cx = cardX(x, i, choices.size()), cy = y + CARD_Y;
-            boolean hover = mouseX >= cx && mouseX < cx + CARD_W && mouseY >= cy && mouseY < cy + CARD_H;
-            // light card
-            int cardBg = hover ? 0xFFF2EFE6 : 0xFFE6E1D3;
-            g.fill(cx, cy, cx + CARD_W, cy + CARD_H, cardBg);
-            g.fill(cx, cy, cx + CARD_W, cy + 1, UiLayout.PANEL_LIGHT);
-            g.fill(cx, cy + CARD_H - 1, cx + CARD_W, cy + CARD_H, UiLayout.PANEL_DARK);
-            g.fill(cx, cy, cx + 1, cy + CARD_H, UiLayout.PANEL_LIGHT);
-            g.fill(cx + CARD_W - 1, cy, cx + CARD_W, cy + CARD_H, UiLayout.PANEL_DARK);
-            // rarity colour bar + rarity text
-            g.fill(cx + 1, cy + 1, cx + CARD_W - 1, cy + 7, card.rarity.color);
-            Component rarity = Component.translatable(
-                    "rarity.puzzlebackpack." + card.rarity.name().toLowerCase());
-            drawFitCentered(g, rarity, cx + CARD_W / 2, cy + 10, CARD_W - 4,
-                    card.rarity.textColor);
-            if (hover) { // rarity outline on hover
-                g.fill(cx, cy, cx + CARD_W, cy + 2, card.rarity.color);
-                g.fill(cx, cy + CARD_H - 2, cx + CARD_W, cy + CARD_H, card.rarity.color);
-                g.fill(cx, cy, cx + 2, cy + CARD_H, card.rarity.color);
-                g.fill(cx + CARD_W - 2, cy, cx + CARD_W, cy + CARD_H, card.rarity.color);
-            }
-            // big icon: 48px box, cy+22 .. cy+70
-            drawCardIcon(g, card, cx + CARD_W / 2, cy + 22, cardBg);
-
-            String key = "card.puzzlebackpack." + card.name().toLowerCase();
-            Component name = Component.translatable(key);
-            drawFitCentered(g, name, cx + CARD_W / 2, cy + 76, CARD_W - 4, UiLayout.TEXT);
-            // one short line only; detail + current value in tooltip
-            drawFitCentered(g, Component.translatable(key + ".short"),
-                    cx + CARD_W / 2, cy + 92, CARD_W - 8, 0xFF555555);
+            boolean hover = mouseX >= cx && mouseX < cx + CARD_W
+                    && mouseY >= cy && mouseY < cy + CARD_H;
+            if (hover) cy -= 3; // lift on hover
+            drawCard(g, card, cx, cy, hover, mouseX, mouseY);
 
             if (hover) {
+                String key = "card.puzzlebackpack." + card.name().toLowerCase();
                 tooltip = new java.util.ArrayList<>();
-                tooltip.add(name);
+                tooltip.add(Component.translatable(key));
                 tooltip.add(Component.translatable(key + ".desc"));
                 String current = switch (card) {
                     case LOOP_SPEED, LOOP_SPEED_8 -> "+" + d.speedBonusPercent + "%";
@@ -200,72 +171,146 @@ public class UpgradeScreen extends Screen {
                     case BLADE -> "+" + d.bladeBonus;
                     case MINER -> "+" + d.minerBonus;
                     case HARVEST -> "+" + d.harvestBonus;
-                    case FRUGAL -> d.frugalPercent + "%"; // save chance, as desc/short state
+                    case FRUGAL -> d.frugalPercent + "%";
                     case KILLING -> d.killingStacks + "/5";
                     default -> null;
                 };
                 if (current != null)
                     tooltip.add(Component.translatable("card.puzzlebackpack.current", current));
                 if (card == UpgradeCard.BACKPACK)
-                    // Exact cells this pick grants right now (level /
-                    // remaining / tail rule), not just the 4-6 range.
                     tooltip.add(Component.translatable(
                             "card.puzzlebackpack.current_cells", d.nextStageGain()));
             }
         }
 
-        // reroll button: gold ingot icon + "x2 reroll"; the pouch
-        // gold count lives in the hover tooltip, not on the button.
+        // Reroll bar: gold ingot x2 + label, dark like the frame.
         int gold = d.pouchCount("minecraft:gold_ingot");
-        int rw = REROLL_W, rx = width / 2 - rw / 2, ry = y + CARD_Y + CARD_H + 10;
+        int rw = UiLayout.UP_REROLL_W, rx = cxMid - rw / 2, ry = y + UiLayout.UP_REROLL_Y;
         boolean canReroll = gold >= 2 && d.pendingUpgrades > 0;
-        boolean hoverReroll = mouseX >= rx && mouseX < rx + rw && mouseY >= ry && mouseY < ry + 22;
-        g.fill(rx, ry, rx + rw, ry + 22, canReroll ? (hoverReroll ? 0xFFF2EFE6 : 0xFFE6E1D3) : 0xFFA8A8A8);
-        g.fill(rx, ry, rx + rw, ry + 1, UiLayout.PANEL_LIGHT);
-        g.fill(rx, ry + 21, rx + rw, ry + 22, UiLayout.PANEL_DARK);
-        g.renderItem(new ItemStack(Items.GOLD_INGOT), rx + 12, ry + 3);
+        boolean hoverReroll = mouseX >= rx && mouseX < rx + rw
+                && mouseY >= ry && mouseY < ry + UiLayout.UP_REROLL_H;
+        g.fillGradient(rx, ry, rx + rw, ry + UiLayout.UP_REROLL_H,
+                canReroll ? 0xFF4A4A52 : 0xFF333338, 0xFF232328);
+        border(g, rx, ry, rw, UiLayout.UP_REROLL_H,
+                hoverReroll && canReroll ? 0xFFFFD75E : 0xFF8A8A96);
         Component reroll = Component.literal("\u00d72 ")
                 .append(Component.translatable("screen.puzzlebackpack.reroll"));
-        drawFit(g, reroll, rx + 34, ry + 7, rw - 40,
-                canReroll ? UiLayout.TEXT : 0xFF444444);
+        int textW = Math.min(font.width(reroll), rw - 44);
+        int iconX = cxMid - (textW + 22) / 2;
+        g.renderItem(new ItemStack(Items.GOLD_INGOT), iconX, ry + 3);
+        drawFit(g, reroll, iconX + 22, ry + 7, rw - 44,
+                canReroll ? 0xFFFFFFFF : 0xFF9A9AA2);
         if (hoverReroll)
             tooltip = List.of(Component.translatable(
                     "screen.puzzlebackpack.reroll_tooltip", gold));
 
         Component hint = Component.translatable("screen.puzzlebackpack.upgrade_hint",
                 ClientSetup.KEY_UPGRADE.getTranslatedKeyMessage().getString());
-        drawFitCentered(g, hint, width / 2, ry + 28, W - 8, 0xFFAAAAAA);
+        drawFitCentered(g, hint, cxMid, y + UiLayout.UP_HINT_Y, W - 8, 0xFFAAAAAA);
         return tooltip;
     }
 
-    /**
-     * Big 48px card icon centred at cx, top at iconY. Expansion, gear
-     * and practice are drawn by hand: their borrowed vanilla item
-     * textures read as lapis / a tiny iron nugget / a small clock.
-     * Every other card renders its item at 3x (48px).
-     */
-    private void drawCardIcon(GuiGraphics g, UpgradeCard card, int cx, int iconY, int cardBg) {
+    /** One dark rarity-tinted card with glowing border and select button. */
+    private void drawCard(GuiGraphics g, UpgradeCard card, int cx, int cy,
+                          boolean hover, int mouseX, int mouseY) {
+        Rarity r = card.rarity;
+        int border = UiLayout.upgradeCardBorder(r);
+        int glow = UiLayout.upgradeCardGlow(r);
+        if (hover) { // outer glow halo
+            for (int i = 3; i >= 1; i--)
+                border(g, cx - i, cy - i, CARD_W + 2 * i, CARD_H + 2 * i,
+                        (0x22 << 24) | (glow & 0xFFFFFF));
+        }
+        g.fillGradient(cx, cy, cx + CARD_W, cy + CARD_H,
+                UiLayout.upgradeCardBgTop(r), UiLayout.upgradeCardBgBottom(r));
+        border(g, cx, cy, CARD_W, CARD_H, hover ? glow : border);
+        border(g, cx + 3, cy + 3, CARD_W - 6, CARD_H - 6,
+                (0x55 << 24) | (border & 0xFFFFFF));
+        // corner ornaments: small diamonds
+        for (int[] c : new int[][]{{cx + 5, cy + 5}, {cx + CARD_W - 6, cy + 5},
+                {cx + 5, cy + CARD_H - 6}, {cx + CARD_W - 6, cy + CARD_H - 6}})
+            drawDiamond(g, c[0], c[1], hover ? glow : border);
+
+        // rarity text between two rules
+        Component rarity = Component.translatable(
+                "rarity.puzzlebackpack." + r.name().toLowerCase());
+        int rw2 = font.width(rarity);
+        int midX = cx + CARD_W / 2;
+        g.fill(cx + 14, cy + 14, midX - rw2 / 2 - 6, cy + 15,
+                (0xAA << 24) | (border & 0xFFFFFF));
+        g.fill(midX + rw2 / 2 + 6, cy + 14, cx + CARD_W - 14, cy + 15,
+                (0xAA << 24) | (border & 0xFFFFFF));
+        drawFitCentered(g, rarity, midX, cy + 10, CARD_W - 8,
+                UiLayout.upgradeRarityText(r));
+
+        // halo + sparkles behind the big icon
+        int iconCy = cy + UiLayout.UP_ICON_CY;
+        for (int rad = 34; rad >= 18; rad -= 8)
+            fillDisc(g, midX, iconCy, rad, ((0x14 + (34 - rad)) << 24) | (glow & 0xFFFFFF));
+        int[][] sparks = {{-44, -22}, {42, -28}, {-50, 8}, {48, 14}, {-36, 30}, {38, 32}};
+        for (int i = 0; i < sparks.length; i++)
+            drawSparkle(g, midX + sparks[i][0], iconCy + sparks[i][1],
+                    i % 2 == 0 ? 0xFFFFFFFF : glow);
+        drawCardIcon(g, card, midX, iconCy);
+
+        String key = "card.puzzlebackpack." + card.name().toLowerCase();
+        drawFitCentered(g, Component.translatable(key), midX,
+                cy + UiLayout.UP_NAME_Y, CARD_W - 8, 0xFFFFFFFF);
+        drawFitCentered(g, Component.translatable(key + ".short"), midX,
+                cy + UiLayout.UP_SHORT_Y, CARD_W - 10, 0xFFD8D8E2);
+
+        // select button at the card foot
+        int bx = cx + UiLayout.UP_BTN_INSET, bw = CARD_W - 2 * UiLayout.UP_BTN_INSET;
+        int by = cy + UiLayout.UP_BTN_Y;
+        boolean hoverBtn = hover && mouseY >= by && mouseY < by + UiLayout.UP_BTN_H;
+        g.fillGradient(bx, by, bx + bw, by + UiLayout.UP_BTN_H,
+                hoverBtn ? UiLayout.upgradeCardBgTop(r) : 0xFF5A5A62,
+                hoverBtn ? UiLayout.upgradeCardBgBottom(r) : 0xFF3A3A40);
+        border(g, bx, by, bw, UiLayout.UP_BTN_H, hoverBtn ? glow : 0xFF9A9AA6);
+        drawFitCentered(g, Component.translatable("screen.puzzlebackpack.select"),
+                midX, by + 6, bw - 6, 0xFFFFFFFF);
+    }
+
+    private void border(GuiGraphics g, int x, int y, int w, int h, int color) {
+        g.fill(x, y, x + w, y + 1, color);
+        g.fill(x, y + h - 1, x + w, y + h, color);
+        g.fill(x, y, x + 1, y + h, color);
+        g.fill(x + w - 1, y, x + w, y + h, color);
+    }
+
+    private void drawDiamond(GuiGraphics g, int cx, int cy, int color) {
+        g.fill(cx, cy - 2, cx + 1, cy + 3, color);
+        g.fill(cx - 2, cy, cx + 3, cy + 1, color);
+        g.fill(cx - 1, cy - 1, cx + 2, cy + 2, color);
+    }
+
+    private void drawSparkle(GuiGraphics g, int cx, int cy, int color) {
+        g.fill(cx, cy - 3, cx + 1, cy + 4, color);
+        g.fill(cx - 3, cy, cx + 4, cy + 1, color);
+    }
+
+    /** Big icon centred at (cx, cy); frame icons drawn by hand. */
+    private void drawCardIcon(GuiGraphics g, UpgradeCard card, int cx, int cy) {
         switch (card) {
-            case BACKPACK -> drawPuzzlePieces(g, cx - 24, iconY);
-            case GEAR -> drawGear(g, cx, iconY + 24, 22, cardBg);
+            case BACKPACK -> drawPuzzlePieces(g, cx - 24, cy - 24);
+            case GEAR -> drawGear(g, cx, cy, 24, 0xFFFFC93C, 0xFFB97A12, 0xFFFFE08A);
+            case HOURGLASS -> drawHourglass(g, cx, cy);
+            case MIRROR -> drawMirrorShard(g, cx, cy);
             case LOOP_SPEED, LOOP_SPEED_8 -> {
-                // speed lines rushing into a gear; mastery is gold
-                // with one extra line so the two tiers read apart.
                 boolean mastery = card == UpgradeCard.LOOP_SPEED_8;
-                int line = mastery ? 0xFFF2A03D : 0xFF1A9EAD;
-                int cy = iconY + 24;
+                int line = mastery ? 0xFFF2A03D : 0xFF35C4D9;
                 int rows = mastery ? 4 : 3;
                 for (int i = 0; i < rows; i++) {
                     int ly = cy - (rows - 1) * 6 + i * 12;
                     int len = 14 + (i % 2) * 6;
-                    g.fill(cx - 24, ly - 2, cx - 24 + len, ly + 2, line);
-                    g.fill(cx - 24 + len, ly - 1, cx - 20 + len, ly + 1, line);
+                    g.fill(cx - 26, ly - 2, cx - 26 + len, ly + 2, line);
+                    g.fill(cx - 26 + len, ly - 1, cx - 22 + len, ly + 1, line);
                 }
-                drawGear(g, cx + 8, cy, 15, cardBg);
+                drawGear(g, cx + 9, cy, 16, 0xFFC7CCD1, 0xFF6A7076, 0xFFFFFFFF);
             }
             default -> {
                 g.pose().pushPose();
-                g.pose().translate(cx - 24, iconY, 0);
+                g.pose().translate(cx - 24, cy - 24, 0);
                 g.pose().scale(3.0f, 3.0f, 1.0f);
                 g.renderItem(new ItemStack(icon(card)), 0, 0);
                 g.pose().popPose();
@@ -273,13 +318,8 @@ public class UpgradeScreen extends Screen {
         }
     }
 
-    /**
-     * Several differently-shaped cyan puzzle pieces (L, corner,
-     * domino-ish, single) as outlined cells filling a 48px box.
-     */
     private void drawPuzzlePieces(GuiGraphics g, int x, int y) {
         int cell = 12, outline = 0xFF0B3D44;
-        // {col, row, colour} per cell, grouped by piece shade
         int[][] cells = {
                 {0, 0, 0xFF2EC4C6}, {0, 1, 0xFF2EC4C6}, {1, 1, 0xFF2EC4C6},
                 {2, 0, 0xFF1A9EAD}, {3, 0, 0xFF1A9EAD}, {3, 1, 0xFF1A9EAD},
@@ -294,9 +334,9 @@ public class UpgradeScreen extends Screen {
         }
     }
 
-    /** Grey gear: 8 teeth + disc + centre hole, all fill-drawn. */
-    private void drawGear(GuiGraphics g, int cx, int cy, int radius, int holeColor) {
-        int dark = 0xFF4A4F55, grey = 0xFF9AA0A6, light = 0xFFC7CCD1;
+    /** Gear: 8 teeth + disc + centre hole, caller picks the metal. */
+    private void drawGear(GuiGraphics g, int cx, int cy, int radius,
+                          int main, int dark, int light) {
         int tooth = Math.max(6, radius / 2);
         for (int i = 0; i < 8; i++) {
             double a = i * Math.PI / 4;
@@ -304,13 +344,53 @@ public class UpgradeScreen extends Screen {
             int ty = cy + (int) Math.round(Math.sin(a) * (radius - tooth / 4.0));
             g.fill(tx - tooth / 2, ty - tooth / 2, tx + tooth / 2, ty + tooth / 2, dark);
             g.fill(tx - tooth / 2 + 2, ty - tooth / 2 + 2,
-                    tx + tooth / 2 - 2, ty + tooth / 2 - 2, grey);
+                    tx + tooth / 2 - 2, ty + tooth / 2 - 2, main);
         }
         fillDisc(g, cx, cy, radius - 3, dark);
-        fillDisc(g, cx, cy, radius - 5, grey);
+        fillDisc(g, cx, cy, radius - 5, main);
         fillDisc(g, cx, cy, radius / 2, light);
-        fillDisc(g, cx, cy, Math.max(4, radius / 4), holeColor);
+        fillDisc(g, cx, cy, Math.max(4, radius / 4), 0xFF2A1A3E);
         g.fill(cx - 1, cy - radius + 8, cx + 1, cy - radius / 2 - 2, dark);
+    }
+
+    /** Gold-framed hourglass with blue sand, like the frame. */
+    private void drawHourglass(GuiGraphics g, int cx, int cy) {
+        int gold = 0xFFF2A03D, dark = 0xFF8A5410, sand = 0xFF35C4D9, deep = 0xFF7B2CBF;
+        g.fill(cx - 18, cy - 26, cx + 18, cy - 20, dark);
+        g.fill(cx - 18, cy - 26, cx + 18, cy - 23, gold);
+        g.fill(cx - 18, cy + 20, cx + 18, cy + 26, dark);
+        g.fill(cx - 18, cy + 20, cx + 18, cy + 23, gold);
+        g.fill(cx - 16, cy - 20, cx - 12, cy + 20, gold);
+        g.fill(cx + 12, cy - 20, cx + 16, cy + 20, gold);
+        // glass bulbs: wide at the caps, pinched in the middle
+        for (int dy = -18; dy < 18; dy++) {
+            int half = 3 + (int) (9 * Math.abs(dy) / 18.0);
+            g.fill(cx - half, cy + dy, cx + half, cy + dy + 1, 0xFF1A2438);
+        }
+        for (int dy = -16; dy < -4; dy++) { // top sand
+            int half = Math.max(1, 2 + (int) (8 * Math.abs(dy) / 18.0) - 2);
+            g.fill(cx - half, cy + dy, cx + half, cy + dy + 1, sand);
+        }
+        g.fill(cx - 1, cy - 4, cx + 1, cy + 8, sand); // falling stream
+        for (int dy = 8; dy < 18; dy++) { // bottom pile, purple tint
+            int half = Math.max(1, (dy - 6) / 2);
+            g.fill(cx - half, cy + dy, cx + half, cy + dy + 1, dy > 14 ? deep : sand);
+        }
+    }
+
+    /** Colourful feather-like mirror shard, diagonal like the frame. */
+    private void drawMirrorShard(GuiGraphics g, int cx, int cy) {
+        // diagonal blade from bottom-left tip to top-right, rainbow bands
+        int[] bands = {0xFFFFD75E, 0xFF7BE382, 0xFF35C4D9, 0xFF6FB1FF, 0xFFC99AFF};
+        for (int i = 0; i < 40; i++) {
+            int px = cx - 20 + i;
+            int py = cy + 20 - i;
+            int half = i < 6 ? i : i > 32 ? 40 - i : 7;
+            int color = bands[Math.min(bands.length - 1, i * bands.length / 40)];
+            g.fill(px, py - half, px + 2, py + half / 2, color);
+            g.fill(px, py - half, px + 2, py - half + 2, 0xFFFFFFFF);
+        }
+        g.fill(cx - 24, cy + 22, cx - 14, cy + 25, 0xFFB97A12); // quill tip
     }
 
     private void fillDisc(GuiGraphics g, int cx, int cy, int r, int color) {
@@ -320,7 +400,6 @@ public class UpgradeScreen extends Screen {
         }
     }
 
-    /** Draw text scaled down when it would overflow its box (long locales). */
     private void drawFit(GuiGraphics g, Component text, int x, int y, int maxW, int color) {
         int w = font.width(text);
         if (w <= maxW) { g.drawString(font, text, x, y, color, false); return; }
@@ -334,6 +413,28 @@ public class UpgradeScreen extends Screen {
 
     private void drawFitCentered(GuiGraphics g, Component text, int cx, int y, int maxW, int color) {
         drawFit(g, text, cx - Math.min(font.width(text), maxW) / 2, y, maxW, color);
+    }
+
+    private void drawScaledCentered(GuiGraphics g, Component text, int cx, int y,
+                                    float scale, int maxW, int color) {
+        float s = Math.min(scale, (float) maxW / Math.max(1, font.width(text)));
+        g.pose().pushPose();
+        g.pose().translate(cx, y, 0);
+        g.pose().scale(s, s, 1.0f);
+        g.drawString(font, text, -font.width(text) / 2, 0, color, false);
+        g.pose().popPose();
+    }
+
+    private boolean sendChoice(int index, BackpackData d) {
+        List<UpgradeCard> choices = choices(d);
+        if (choiceSent || index < 0 || index >= choices.size()) return false;
+        ModNetwork.sendAction(new ActionPacket(
+                Action.CHOOSE_UPGRADE, choices.get(index).ordinal(), 0, 0, 0));
+        choiceSent = true;
+        choiceSentAtMs = System.currentTimeMillis();
+        pendingWhenSent = d.pendingUpgrades;
+        offerWhenSent = d.offerCount;
+        return true;
     }
 
     @Override
@@ -350,20 +451,13 @@ public class UpgradeScreen extends Screen {
         List<UpgradeCard> choices = choices(d);
         for (int i = 0; i < choices.size(); i++) {
             int cx = cardX(x, i, choices.size()), cy = y + CARD_Y;
-            if (mx >= cx && mx < cx + CARD_W && my >= cy && my < cy + CARD_H) {
-                ModNetwork.sendAction(new ActionPacket(Action.CHOOSE_UPGRADE, choices.get(i).ordinal(), 0, 0, 0));
-                choiceSent = true;
-                choiceSentAtMs = System.currentTimeMillis();
-                pendingWhenSent = d.pendingUpgrades;
-                offerWhenSent = d.offerCount;
-                // Stay open until the server confirms (pending hits 0
-                // in render); a rejected choice must not eat the screen.
-                return true;
-            }
+            // card body and its select button both choose
+            if (mx >= cx && mx < cx + CARD_W && my >= cy - 3 && my < cy + CARD_H)
+                return sendChoice(i, d);
         }
-        int rw = REROLL_W, rx = width / 2 - rw / 2, ry = y + CARD_Y + CARD_H + 10;
-        if (mx >= rx && mx < rx + rw && my >= ry && my < ry + 22) {
-            if (d.pouchCount("minecraft:gold_ingot") < 2) return true; // grey: no packet
+        int rw = UiLayout.UP_REROLL_W, rx = width / 2 - rw / 2, ry = y + UiLayout.UP_REROLL_Y;
+        if (mx >= rx && mx < rx + rw && my >= ry && my < ry + UiLayout.UP_REROLL_H) {
+            if (d.pouchCount("minecraft:gold_ingot") < 2) return true;
             ModNetwork.sendAction(new ActionPacket(Action.REROLL));
             choiceSent = true;
             choiceSentAtMs = System.currentTimeMillis();
@@ -376,10 +470,20 @@ public class UpgradeScreen extends Screen {
 
     @Override
     public boolean keyPressed(int key, int scan, int mods) {
-        // Hint says Esc/G: G defers the choice just like Esc.
         if (ClientSetup.KEY_UPGRADE.matches(key, scan)) {
             onClose();
             return true;
+        }
+        // 1/2/3 (and numpad) pick a card, same guards as clicking.
+        int index = switch (key) {
+            case 49, 321 -> 0;
+            case 50, 322 -> 1;
+            case 51, 323 -> 2;
+            default -> -1;
+        };
+        if (index >= 0 && !choiceSent) {
+            BackpackData d = ClientData.get();
+            if (d.pendingUpgrades > 0 && sendChoice(index, d)) return true;
         }
         return super.keyPressed(key, scan, mods);
     }

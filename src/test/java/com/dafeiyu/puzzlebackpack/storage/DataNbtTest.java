@@ -27,6 +27,39 @@ class DataNbtTest {
         assertEquals(d.autoTargetMask, e.autoTargetMask);
     }
 
+
+    /** Split survives the sync/save round-trip for every shape, and
+     *  split singles can still be placed to unlock (user report:
+     *  right-click split did nothing in game). */
+    @Test void splitAfterRoundTripAllShapes() {
+        for (PuzzleShape shape : new PuzzleShape[]{PuzzleShape.DOMINO,
+                PuzzleShape.L3, PuzzleShape.I3, PuzzleShape.T4,
+                PuzzleShape.O4, PuzzleShape.L4}) {
+            BackpackData d = BackpackData.createStarter(1);
+            Piece p = new Piece(d.allocPieceId(), PieceKind.PUZZLE);
+            p.setPuzzleShape(shape);
+            p.itemId = "puzzlebackpack:puzzle_piece";
+            d.pieces.add(p);
+            BackpackData e = DataNbt.read(DataNbt.write(d));
+            Piece q = e.trayPuzzlePieces().get(0);
+            assertEquals(shape, q.effectivePuzzleShape(), shape.name());
+            assertTrue(e.splitPuzzle(q.id), "split " + shape);
+            int cells = e.trayPuzzlePieces().stream()
+                    .mapToInt(x -> x.effectivePuzzleShape().cellCount).sum();
+            assertEquals(shape.cellCount, cells, "cells conserved " + shape);
+            // a split part places and unlocks
+            Piece part = e.trayPuzzlePieces().get(0);
+            int before = e.unlockedCount();
+            boolean placed = false;
+            outer:
+            for (int y = 0; y < 6; y++) for (int x = 0; x < 9; x++)
+                for (int rot = 0; rot < 4; rot++)
+                    if (e.placePuzzlePiece(part.id, x, y, rot)) { placed = true; break outer; }
+            assertTrue(placed, "part places " + shape);
+            assertTrue(e.unlockedCount() > before);
+        }
+    }
+
     @Test void corruptValuesAreClamped() {
         CompoundTag t = new CompoundTag();
         t.putInt("Version", 3);

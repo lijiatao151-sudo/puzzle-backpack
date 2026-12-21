@@ -5,7 +5,7 @@ package com.dafeiyu.puzzlebackpack.client;
  * floating panels. Left panel: armour column, black player-model box,
  * 2x2 crafting + arrow + output, offhand slot below crafting, one title
  * row (name + unlocked/54 + XP bar + Lv.) directly above the 9x6 grid,
- * hint line at the bottom. Right panel: pouch 3x2, building slot [B],
+ * hint line at the bottom. Right panel: pouch 4x2, building slot [B],
  * puzzle tray (3 pieces per page), auto-attack targets in 3+2 rows.
  */
 public final class UiLayout {
@@ -37,7 +37,7 @@ public final class UiLayout {
     public static final int BUILDING_PANEL_Y = 62, BUILDING_PANEL_H = 40;
     public static final int TRAY_PANEL_Y = 106, TRAY_PANEL_H = 100;
     public static final int TARGET_PANEL_Y = 210, TARGET_PANEL_H = 38;
-    public static final int POUCH_X = RIGHT_X + 8, POUCH_Y = 18;      // 3x2
+    public static final int POUCH_X = RIGHT_X + 8, POUCH_Y = 18;      // 4x2, 8 slots
     public static final int BUILDING_X = RIGHT_X + 8, BUILDING_Y = 80;
     public static final int TRAY_X = RIGHT_X + 8, TRAY_Y = 124;
     public static final int TRAY_ENTRY_W = 72, TRAY_ENTRY_H = 22, TRAY_STEP = 24;
@@ -74,6 +74,15 @@ public final class UiLayout {
         return Math.min(1.0f, Math.min((float) screenW / needW, (float) screenH / needH));
     }
 
+    /** Tray row under a y offset from TRAY_Y, or -1. The whole row
+     *  pitch is clickable (entry + gap), not just the drawn base:
+     *  right-click split used to miss in the 2px gaps. */
+    public static int trayRowAt(int dy) {
+        if (dy < 0) return -1;
+        int row = dy / TRAY_STEP;
+        return row < TRAY_PER_PAGE ? row : -1;
+    }
+
     /** Square tray-shape cell size: shapes keep true proportions. */
     public static int trayCellSize(int maxCx, int maxCy) {
         return Math.max(1, Math.min(11, Math.min(
@@ -95,6 +104,76 @@ public final class UiLayout {
         if (maxDurability <= 0 || durability <= 0) return 0;
         return Math.max(1, Math.min(100,
                 Math.round(100f * durability / maxDurability)));
+    }
+
+    // ---- upgrade three-choice screen (video frame, dark cards) ----
+    // Header: green Lv line, big white title, gold pick line.
+    // Three vertical dark cards tinted by rarity, glowing border,
+    // corner ornaments, rarity text between rules, big icon with
+    // halo, name, one-line summary, select button at the card foot.
+    public static final int UP_W = 396, UP_H = 252;
+    public static final int UP_CARD_W = 124, UP_CARD_H = 148;
+    public static final int UP_CARD_GAP = 10, UP_CARD_Y = 58;
+    public static final int UP_ICON_CY = 58;      // icon centre in card
+    public static final int UP_NAME_Y = 92, UP_SHORT_Y = 106;
+    public static final int UP_BTN_Y = 120, UP_BTN_H = 20, UP_BTN_INSET = 10;
+    public static final int UP_REROLL_W = 168, UP_REROLL_Y = 214, UP_REROLL_H = 22;
+    public static final int UP_HINT_Y = 240;
+
+    /** Card x for choice i of count, row centred in UP_W. */
+    public static int upgradeCardX(int i, int count) {
+        int rowW = count * UP_CARD_W + Math.max(0, count - 1) * UP_CARD_GAP;
+        return (UP_W - rowW) / 2 + i * (UP_CARD_W + UP_CARD_GAP);
+    }
+
+    /** Dark card gradient top, tinted by rarity (epic = deep purple). */
+    public static int upgradeCardBgTop(com.dafeiyu.puzzlebackpack.core.Core.Rarity r) {
+        return switch (r) {
+            case COMMON -> 0xFF2A2A2E;
+            case UNCOMMON -> 0xFF14301C;
+            case RARE -> 0xFF12283F;
+            case EPIC -> 0xFF2E1A47;
+        };
+    }
+
+    /** Dark card gradient bottom. */
+    public static int upgradeCardBgBottom(com.dafeiyu.puzzlebackpack.core.Core.Rarity r) {
+        return switch (r) {
+            case COMMON -> 0xFF17171A;
+            case UNCOMMON -> 0xFF0A1A0F;
+            case RARE -> 0xFF0A1626;
+            case EPIC -> 0xFF170B2B;
+        };
+    }
+
+    /** Glowing card border colour. */
+    public static int upgradeCardBorder(com.dafeiyu.puzzlebackpack.core.Core.Rarity r) {
+        return switch (r) {
+            case COMMON -> 0xFF9A9A9A;
+            case UNCOMMON -> 0xFF4CAF50;
+            case RARE -> 0xFF3D7BD6;
+            case EPIC -> 0xFFB07FE0;
+        };
+    }
+
+    /** Icon halo / sparkle colour. */
+    public static int upgradeCardGlow(com.dafeiyu.puzzlebackpack.core.Core.Rarity r) {
+        return switch (r) {
+            case COMMON -> 0xFFBFBFBF;
+            case UNCOMMON -> 0xFF7BE382;
+            case RARE -> 0xFF6FB1FF;
+            case EPIC -> 0xFFC99AFF;
+        };
+    }
+
+    /** Rarity label colour, readable on the dark card. */
+    public static int upgradeRarityText(com.dafeiyu.puzzlebackpack.core.Core.Rarity r) {
+        return switch (r) {
+            case COMMON -> 0xFFD0D0D0;
+            case UNCOMMON -> 0xFF8FE388;
+            case RARE -> 0xFF8FC1FF;
+            case EPIC -> 0xFFD3A6FF;
+        };
     }
 
     /** Translucent shape colours (video): sword blue, axe orange, pickaxe green, shovel yellow. */

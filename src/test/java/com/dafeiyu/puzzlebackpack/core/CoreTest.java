@@ -313,14 +313,15 @@ class CoreTest {
         assertEquals(4, d.level); assertEquals(50, d.xpForNextLevel());
     }
 
-    @Test void pouchIsRealSixSlotsAndFullLeavesRemainder() {
+    @Test void pouchIsRealEightSlotsAndFullLeavesRemainder() {
         BackpackData d = BackpackData.createStarter(1);
+        assertEquals(8, Core.POUCH_SLOTS);
+        // starter uses 3 slots (shovel/coal/iron); 5 more fill all 8
         assertEquals(0, d.pouchAdd("minecraft:cobblestone", 64, 64));
         assertEquals(0, d.pouchAdd("minecraft:dirt", 64, 64));
-        d.pouchAdd("minecraft:stone", 64, 64);
-        d.pouchAdd("minecraft:sand", 64, 64);
-        d.pouchAdd("minecraft:gravel", 64, 64);
-        d.pouchAdd("minecraft:oak_log", 64, 64);
+        assertEquals(0, d.pouchAdd("minecraft:stone", 64, 64));
+        assertEquals(0, d.pouchAdd("minecraft:sand", 64, 64));
+        assertEquals(0, d.pouchAdd("minecraft:gravel", 64, 64));
         assertEquals(10, d.pouchAdd("minecraft:apple", 10, 64));
         assertEquals(5, d.pouchAdd("minecraft:cobblestone", 5, 64));
         assertFalse(d.pouchCanFit("minecraft:apple", 1, 64));
@@ -809,7 +810,7 @@ class CoreTest {
 
     @Test void pouchCanFitMatchesAddDurability() {
         BackpackData d = new BackpackData();
-        for (int i = 0; i < 6; i++) {
+        for (int i = 0; i < Core.POUCH_SLOTS; i++) {
             d.pouch[i].itemId = "minecraft:iron_sword";
             d.pouch[i].count = 1; d.pouch[i].durability = 100 + i;
         }
@@ -1338,7 +1339,7 @@ class CoreTest {
         for (PouchSlot s : e.pouch) s.clear();
         for (String item : new String[]{"minecraft:stone", "minecraft:dirt",
                 "minecraft:sand", "minecraft:gravel", "minecraft:oak_log",
-                "minecraft:apple"})
+                "minecraft:apple", "minecraft:birch_log", "minecraft:glass"})
             assertEquals(0, e.pouchAdd(item, 64, 64));
         assertTrue(pick(e, UpgradeCard.BLADE)); // + iron x4
         assertEquals(0, e.pouchCount("minecraft:iron_ingot"));

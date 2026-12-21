@@ -21,7 +21,7 @@ import java.util.*;
  *    auto-eats from the grid (any edible, spider eye included), materials
  *    stack in one cell with a count, offhand bucket is manual-use.
  *  - User hard requirements: start with 15 unlocked cells, E opens only
- *    this backpack, drops into a real 6-slot pouch, XP only from absorbed
+ *    this backpack, drops into a real 8-slot pouch, XP only from absorbed
  *    XP orbs with rising thresholds and no death reset, right-click splits
  *    puzzle pieces not tools, cards must really work plus new cards.
  *  - Supplement design (video never showed it): expansion pity (two
@@ -479,7 +479,7 @@ public final class Core {
 
     public static final int GRID_W = 9, GRID_H = 6, GRID_CELLS = GRID_W * GRID_H; // 54
     public static final int START_UNLOCKED = 15;
-    public static final int POUCH_SLOTS = 6;
+    public static final int POUCH_SLOTS = 8; // 4x2 (user-set, was 6)
     public static final int BUILDING_MAX = 64;
     public static final int BASE_MAX_HEALTH = 20;
     public static final int MAX_HEALTH_CAP = 60;   // three rows of hearts
@@ -1136,6 +1136,7 @@ public final class Core {
         public boolean splitPuzzle(int id) {
             Piece p = byId(id);
             if (p == null || p.kind != PieceKind.PUZZLE || p.inGrid) return false;
+            p.syncPuzzleShape(); // stale size/shape must not block split
             // Full board: no locked cell can ever take the parts, and
             // splitting a recyclable DOMINO into SINGLEs would strand
             // them forever (only a DOMINO maps back to the item).
@@ -1555,6 +1556,12 @@ public final class Core {
         }
 
         // ---------- Pouch (real independent 6 slots) ----------
+        /** Q-drop amount: one item, or the whole stack with Shift+Q. */
+        public static int pouchDropCount(int slotCount, boolean wholeStack) {
+            if (slotCount <= 0) return 0;
+            return wholeStack ? slotCount : 1;
+        }
+
         public int pouchCount(String itemId) {
             long n = 0;
             for (PouchSlot s : pouch) if (!s.empty() && s.itemId.equals(itemId)) n += s.count;

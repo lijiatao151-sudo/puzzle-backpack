@@ -47,6 +47,8 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
     private int heldOffsetX = 0, heldOffsetY = 0;
     /** init() also fires on window resize; sync only on first open. */
     private boolean syncRequested = false;
+    /** Last layout-space mouse pos, for Q-drop hover targeting. */
+    private double lastMouseX = -1, lastMouseY = -1;
 
     /** Pouch stack as it should render: remaining durability lives on
      *  the slot, not in the tag, so a plain stack showed every pouch
@@ -193,6 +195,17 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
         g.pose().popPose();
     }
 
+    /** Draw text at a fixed scale, shrinking only to fit maxW. */
+    private void drawScaled(GuiGraphics g, Component text, int x, int y,
+                            float scale, int maxW, int color) {
+        float sc = Math.min(scale, (float) maxW / Math.max(1, font.width(text)));
+        g.pose().pushPose();
+        g.pose().translate(x, y, 0);
+        g.pose().scale(sc, sc, 1.0f);
+        g.drawString(font, text, 0, 0, color, false);
+        g.pose().popPose();
+    }
+
     private void drawFitCentered(GuiGraphics g, Component text, int cx, int y, int maxW, int color) {
         int w = Math.min(font.width(text), maxW);
         drawFit(g, text, cx - w / 2, y, maxW, color);
@@ -316,12 +329,12 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
 
     private void drawRightPanel(GuiGraphics g, int x, int y, BackpackData d) {
         int rx = x + UiLayout.RIGHT_X;
-        // pouch 3x2
+        // pouch 4x2 (8 slots)
         drawFit(g, Component.translatable("screen.puzzlebackpack.pouch"),
                 rx + 8, y + 6, UiLayout.RIGHT_W - 16, UiLayout.TEXT);
         for (int i = 0; i < Core.POUCH_SLOTS; i++) {
-            int sx = x + UiLayout.POUCH_X + (i % 3) * 18;
-            int sy = y + UiLayout.POUCH_Y + (i / 3) * 18;
+            int sx = x + UiLayout.POUCH_X + (i % 4) * 18;
+            int sy = y + UiLayout.POUCH_Y + (i / 4) * 18;
             drawSlot(g, sx - 1, sy - 1);
             PouchSlot s = d.pouch[i];
             if (!s.empty()) {
@@ -355,8 +368,9 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
         List<Piece> tray = d.trayPieces();
         int pages = Math.max(1, (tray.size() + UiLayout.TRAY_PER_PAGE - 1) / UiLayout.TRAY_PER_PAGE);
         trayPage = Math.max(0, Math.min(pages - 1, trayPage));
-        drawFit(g, Component.translatable("screen.puzzlebackpack.tray", tray.size()),
-                rx + 8, y + UiLayout.TRAY_PANEL_Y + 4, 48, UiLayout.TEXT);
+        // Tray title big like the frame ("puzzle x1"), page at right.
+        drawScaled(g, Component.translatable("screen.puzzlebackpack.tray", tray.size()),
+                rx + 8, y + UiLayout.TRAY_PANEL_Y + 3, 1.3f, 52, UiLayout.TEXT);
         String pageText = (trayPage + 1) + "/" + pages;
         drawFit(g, Component.literal(pageText),
                 rx + UiLayout.RIGHT_W - 8 - Math.min(24, font.width(pageText)),
@@ -379,17 +393,20 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
             int maxCx = 0, maxCy = 0;
             for (int[] c : cells) { maxCx = Math.max(maxCx, c[0]); maxCy = Math.max(maxCy, c[1]); }
             // Square cells: a 3-tall shape must not squash flat.
-            int cell = UiLayout.trayCellSize(maxCx, maxCy);
-            int ox = ex + (UiLayout.TRAY_ENTRY_W - (maxCx + 1) * cell) / 2;
-            int oy = ey + (UiLayout.TRAY_ENTRY_H - (maxCy + 1) * cell) / 2;
+            int cell = Math.min(UiLayout.trayCellSize(maxCx, maxCy),
+                    (UiLayout.TRAY_ENTRY_H - 6) / (maxCy + 1));
+            // Frame style: cyan squares pinned to the dark base's
+            // top-left with a small gap, not centred.
+            int ox = ex + 4, oy = ey + 3;
             for (int[] c : cells)
-                g.fill(ox + c[0] * cell, oy + c[1] * cell,
-                        ox + c[0] * cell + cell - 1, oy + c[1] * cell + cell - 1,
+                g.fill(ox + c[0] * (cell + 1), oy + c[1] * (cell + 1),
+                        ox + c[0] * (cell + 1) + cell - 1,
+                        oy + c[1] * (cell + 1) + cell - 1,
                         UiLayout.pieceColor(p.kind));
         }
         Component trayHint = Component.translatable("screen.puzzlebackpack.tray_hint");
-        drawFitCentered(g, trayHint, rx + UiLayout.RIGHT_W / 2,
-                y + UiLayout.TRAY_HINT_Y, UiLayout.RIGHT_W - 4, UiLayout.TEXT);
+        drawFit(g, trayHint, rx + 8, y + UiLayout.TRAY_HINT_Y,
+                UiLayout.RIGHT_W - 12, UiLayout.TEXT);
 
         drawTargets(g, x, y, d);
     }
@@ -449,6 +466,7 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
         float fit = fit();
         int mx = (int) Math.round(layoutX(mouseX));
         int my = (int) Math.round(layoutY(mouseY));
+        lastMouseX = mx; lastMouseY = my;
         if (fit < 1.0f) {
             g.pose().pushPose();
             g.pose().translate(width / 2.0f, height / 2.0f, 0);
@@ -546,8 +564,8 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
     private boolean pouchTooltip(GuiGraphics g, int mouseX, int mouseY, int dx, int dy) {
         BackpackData d = data();
         for (int i = 0; i < Core.POUCH_SLOTS; i++) {
-            int sx = leftPos + UiLayout.POUCH_X + (i % 3) * 18;
-            int sy = topPos + UiLayout.POUCH_Y + (i / 3) * 18;
+            int sx = leftPos + UiLayout.POUCH_X + (i % 4) * 18;
+            int sy = topPos + UiLayout.POUCH_Y + (i / 4) * 18;
             // Hit rect = drawn slot rect (drawSlot at sx-1, 18px).
             if (mouseX >= sx - 1 && mouseX < sx + 17 && mouseY >= sy - 1 && mouseY < sy + 17) {
                 PouchSlot s = d.pouch[i];
@@ -661,8 +679,8 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
 
     private int pouchSlotAt(double mx, double my) {
         for (int i = 0; i < Core.POUCH_SLOTS; i++) {
-            int sx = leftPos + UiLayout.POUCH_X + (i % 3) * 18;
-            int sy = topPos + UiLayout.POUCH_Y + (i / 3) * 18;
+            int sx = leftPos + UiLayout.POUCH_X + (i % 4) * 18;
+            int sy = topPos + UiLayout.POUCH_Y + (i / 4) * 18;
             if (mx >= sx - 1 && mx < sx + 17 && my >= sy - 1 && my < sy + 17) return i;
         }
         return -1;
@@ -694,10 +712,12 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
     private Piece trayPieceAt(double mx, double my) {
         clampTrayPage(); // tray may have shrunk since the last frame
         int tx = leftPos + UiLayout.TRAY_X, ty = topPos + UiLayout.TRAY_Y;
-        if (mx < tx || mx >= tx + UiLayout.TRAY_ENTRY_W || my < ty) return null;
-        int row = (int) ((my - ty) / UiLayout.TRAY_STEP);
-        if (row >= UiLayout.TRAY_PER_PAGE) return null;
-        if (my - ty - row * UiLayout.TRAY_STEP >= UiLayout.TRAY_ENTRY_H) return null;
+        // Whole panel width + full row pitch: the drawn base is
+        // narrower than the panel and gaps between entries must
+        // still hit (right-click split missed there).
+        if (mx < leftPos + UiLayout.RIGHT_X || mx >= leftPos + UiLayout.PANEL_W) return null;
+        int row = UiLayout.trayRowAt((int) (my - ty));
+        if (row < 0) return null;
         List<Piece> tray = data().trayPieces();
         int idx = trayPage * UiLayout.TRAY_PER_PAGE + row;
         return idx < tray.size() ? tray.get(idx) : null;
@@ -726,6 +746,25 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
         if (hasAltDown() && mx >= leftPos + UiLayout.RIGHT_X
                 && my < topPos + UiLayout.TRAY_Y - 12) {
             return true;
+        }
+        // Right-click on a tray puzzle piece splits it (video) --
+        // checked BEFORE rotate-held: picking the piece up first and
+        // then right-clicking it in the tray used to rotate forever
+        // and split never fired (user report).
+        if (button == 1) {
+            Piece trayHit = trayPieceAt(mx, my);
+            if (trayHit != null && trayHit.kind == PieceKind.PUZZLE) {
+                if (trayHit.effectivePuzzleShape().cellCount < 2)
+                    notice("screen.puzzlebackpack.hint_split_single");
+                else if (d.unlockedCount() >= Core.GRID_CELLS)
+                    notice("screen.puzzlebackpack.hint_split_full");
+                else {
+                    if (heldPieceId == trayHit.id) clearHeld();
+                    ModNetwork.sendAction(new ActionPacket(
+                            Action.SPLIT_PUZZLE, trayHit.id, 0, 0, 0));
+                }
+                return true;
+            }
         }
         // Right-click while holding a piece rotates it (same as R).
         if (button == 1 && holding()) {
@@ -803,7 +842,7 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
         Piece trayPiece = trayPieceAt(mx, my);
         if (trayPiece != null) {
             if (button == 1 && trayPiece.kind == PieceKind.PUZZLE) {
-                if (trayPiece.puzzleSize < 2)
+                if (trayPiece.effectivePuzzleShape().cellCount < 2)
                     notice("screen.puzzlebackpack.hint_split_single");
                 else if (d.unlockedCount() >= Core.GRID_CELLS)
                     notice("screen.puzzlebackpack.hint_split_full");
@@ -1009,6 +1048,18 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
                 minecraft.setScreen(new UpgradeScreen());
             }
             return true;
+        }
+        // Q drops the hovered (or held) pouch stack at the feet,
+        // Shift+Q the whole stack, like vanilla inventory Q.
+        if (minecraft != null && minecraft.options.keyDrop.matches(key, scan)) {
+            int idx = pouchSlotAt(lastMouseX, lastMouseY);
+            if (idx < 0) idx = heldPouchSlot;
+            if (idx >= 0 && !data().pouch[idx].empty()) {
+                ModNetwork.sendAction(new ActionPacket(
+                        Action.POUCH_DROP, idx, hasShiftDown() ? 1 : 0, 0, 0));
+                if (heldPouchSlot == idx) clearHeld();
+                return true;
+            }
         }
         if (ClientSetup.KEY_BACKPACK.matches(key, scan)) {
             // Rebound backpack key closes too (vanilla only closes on

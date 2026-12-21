@@ -232,7 +232,7 @@ public final class ServerActions {
         boolean menuAction = switch (p.action) {
             case MOVE_PIECE, PIECE_TO_TRAY, PIECE_TO_POUCH, SPLIT_PUZZLE,
                  PLACE_PUZZLE, CYCLE_MODE, TOGGLE_TARGET, POUCH_CLICK, SWAP_PIECES,
-                 BUILDING_CLICK, POUCH_TO_GRID -> true;
+                 BUILDING_CLICK, POUCH_TO_GRID, POUCH_DROP -> true;
             default -> false;
         };
         if (menuAction && (!(player.containerMenu instanceof BackpackMenu menu)
@@ -296,6 +296,7 @@ public final class ServerActions {
             case REROLL -> changed = d.reroll();
             case POUCH_CLICK -> changed = pouchClick(player, d, p.a, p.b != 0);
             case POUCH_TO_GRID -> changed = pouchToGrid(player, d, p.a, p.b, p.c, p.d);
+            case POUCH_DROP -> changed = pouchDrop(player, d, p.a, p.b != 0);
             case BUILDING_CLICK -> changed = buildingClick(player, d);
             case TOGGLE_BUILDING_MODE -> { d.buildingMode = !d.buildingMode; changed = true; }
         }
@@ -321,6 +322,30 @@ public final class ServerActions {
         // bad actions must not force a full-NBT sync per packet.
         if (changed) syncAndSave(player);
         else correctionSync(player);
+    }
+
+    /**
+     * Q / Shift+Q in the backpack screen: drop one (or the whole
+     * stack) from a pouch slot at the player's feet as a real item
+     * entity. Server validates the slot; pickup delay stops the
+     * pouch from instantly re-absorbing it.
+     */
+    private static boolean pouchDrop(ServerPlayer player, BackpackData d,
+                                     int index, boolean wholeStack) {
+        if (index < 0 || index >= d.pouch.length) return false;
+        PouchSlot slot = d.pouch[index];
+        int n = Core.BackpackData.pouchDropCount(slot.count, wholeStack);
+        if (slot.empty() || n <= 0) return false;
+        ItemStack stack = PieceItems.stackOf(slot.itemId, n, slot.tag);
+        if (stack.isEmpty()) return false;
+        if (stack.isDamageableItem() && slot.durability >= 0)
+            stack.setDamageValue(Core.displayDamage(
+                    stack.getMaxDamage(), slot.durability));
+        slot.count -= n;
+        if (slot.count <= 0) slot.clear();
+        var entity = player.drop(stack, false);
+        if (entity != null) entity.setPickUpDelay(40);
+        return true;
     }
 
     /**

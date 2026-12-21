@@ -31,7 +31,7 @@ import java.util.function.Supplier;
 public final class ModNetwork {
     // "5": StrikePacket gained mode + durationMs (timed attack swing /
     // sustained mining knock / cancel-return), see StrikePacket.
-    private static final String PROTOCOL = "5";
+    private static final String PROTOCOL = "6";
     // Created in register() (common setup), not at class-init: loading
     // this class for its packet codecs must not touch the network
     // registry before FML is ready for it.
@@ -52,7 +52,7 @@ public final class ModNetwork {
         MOVE_PIECE, PIECE_TO_TRAY, PIECE_TO_POUCH, SPLIT_PUZZLE, TOGGLE_TARGET,
         CHOOSE_UPGRADE, REROLL, POUCH_CLICK, BUILDING_CLICK, TOGGLE_BUILDING_MODE,
         REQUEST_SYNC, OPEN_BACKPACK,
-        PLACE_PUZZLE, CYCLE_MODE, SWAP_OFFHAND, SWAP_PIECES, POUCH_TO_GRID
+        PLACE_PUZZLE, CYCLE_MODE, SWAP_OFFHAND, SWAP_PIECES, POUCH_TO_GRID, POUCH_DROP
     }
 
     public static final class ActionPacket {
