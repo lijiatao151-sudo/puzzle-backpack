@@ -89,6 +89,7 @@ public class RuntimeEvents {
     public void onLogout(PlayerEvent.PlayerLoggedOutEvent e) {
         if (e.getEntity() instanceof ServerPlayer sp) {
             cancelMining(sp);
+            pendingMine.remove(sp.getUUID());
             ModNetwork.clearOrbit(sp);
             PlayerData.onLogout(sp);
             ServerActions.onLogout(sp);
@@ -230,6 +231,27 @@ public class RuntimeEvents {
         if (state.is(BlockTags.MINEABLE_WITH_SHOVEL)) return PieceKind.SHOVEL;
         return null;
     }
+    /** Multi-tag blocks: use whichever division tool is actually ready. */
+    private PieceKind requiredKind(BlockState state, BackpackData d) {
+        PieceKind[] kinds = {PieceKind.AXE, PieceKind.PICKAXE, PieceKind.SHOVEL};
+        net.minecraft.tags.TagKey<net.minecraft.world.level.block.Block>[] tags =
+                new net.minecraft.tags.TagKey[]{BlockTags.MINEABLE_WITH_AXE,
+                        BlockTags.MINEABLE_WITH_PICKAXE, BlockTags.MINEABLE_WITH_SHOVEL};
+        PieceKind first = null;
+        for (int i = 0; i < kinds.length; i++) {
+            if (!state.is(tags[i])) continue;
+            if (first == null) first = kinds[i];
+            if (readyAutoToolKind(d, kinds[i]) || readyTool(d, kinds[i]) != null)
+                return kinds[i];
+        }
+        return first;
+    }
+    private boolean readyAutoToolKind(BackpackData d, PieceKind kind) {
+        for (Piece p : d.gridPieces())
+            if (p.kind == kind && p.mode == ToolMode.AUTO && !p.broken()
+                    && p.cooldown <= 0) return true;
+        return false;
+    }
 
     private Piece readyTool(BackpackData d, PieceKind kind) {
         Piece best = null;
@@ -278,7 +300,7 @@ public class RuntimeEvents {
                 : state.is(BlockTags.NEEDS_STONE_TOOL) ? 1 : 0;
         BackpackData d = PlayerData.get(sp);
         Piece tool = anyTool(d, kind);
-        e.setCanHarvest(tool != null && tool.tier.ordinal() >= needed);
+        e.setCanHarvest(tool != null && tool.tier.harvestLevel() >= needed);
     }
 
     @SubscribeEvent(priority = EventPriority.LOWEST)
@@ -286,9 +308,9 @@ public class RuntimeEvents {
         if (e.isCanceled()) return; // protection mods win, no tool spent
         if (!(e.getPlayer() instanceof ServerPlayer sp) || sp.isCreative()
                 || sp.isSpectator()) return;
-        PieceKind kind = requiredKind(e.getState());
-        if (kind == null) return;
         BackpackData d = PlayerData.get(sp);
+        PieceKind kind = requiredKind(e.getState(), d);
+        if (kind == null) return;
         // The AUTO tool that flew over and dug this block pays for it.
         Piece tool = null;
         Mining mining = activeMining.get(sp.getUUID());
@@ -301,6 +323,12 @@ public class RuntimeEvents {
         // hand-mining would bypass cooldown and durability entirely.
         if (tool == null) tool = readyTool(d, kind);
         if (tool == null) tool = anyTool(d, kind);
+        // Strict division: without a usable tool of the right kind
+        // (or with too low a tier) the block does not break at all.
+        if (tool == null || tool.tier.harvestLevel() < neededTier(e.getState())) {
+            e.setCanceled(true);
+            return;
+        }
         LastBreak lb = new LastBreak(sp.getUUID(), e.getPos(), kind,
                 sp.level().getGameTime(), e.getState());
         lb.toolUsed = tool != null;
@@ -334,6 +362,9 @@ public class RuntimeEvents {
         }
     }
     private final Map<UUID, Mining> activeMining = new HashMap<>();
+    /** Clicked while the AUTO tool was on cooldown: dig when ready. */
+    private record PendingMine(BlockPos pos, PieceKind kind, long expireTick) {}
+    private final Map<UUID, PendingMine> pendingMine = new HashMap<>();
     /** Round-robin cursor per player+kind so same-kind tools take turns. */
     private final Map<String, Integer> miningCursor = new HashMap<>();
 
@@ -350,6 +381,8 @@ public class RuntimeEvents {
             if (p.kind == kind && p.mode == ToolMode.AUTO && !p.broken()
                     && p.cooldown <= 0) ready.add(p);
         if (ready.isEmpty()) return null;
+        int bestTier = ready.stream().mapToInt(p -> p.tier.ordinal()).max().orElse(0);
+        ready.removeIf(p -> p.tier.ordinal() < bestTier);
         ready.sort(Comparator.comparingInt(p -> p.id));
         String key = sp.getUUID() + ":" + kind;
         int last = miningCursor.getOrDefault(key, -1);
@@ -368,15 +401,27 @@ public class RuntimeEvents {
         if (e.getAction() != PlayerInteractEvent.LeftClickBlock.Action.START) return;
         BlockPos pos = e.getPos();
         BlockState state = sp.level().getBlockState(pos);
-        PieceKind kind = requiredKind(state);
+        PieceKind kind = requiredKind(state, PlayerData.get(sp));
         if (kind == null) return;                    // wrong type: no trigger
         if (state.getDestroySpeed(sp.level(), pos) < 0) return; // unbreakable
         if (sp.distanceToSqr(pos.getX() + 0.5, pos.getY() + 0.5, pos.getZ() + 0.5) > 36.0)
             return;                                   // out of reach
         BackpackData d = PlayerData.get(sp);
         Piece tool = readyAutoTool(sp, d, kind);
-        if (tool == null) return;                     // MANUAL/DISABLED/cooldown: hand-mines
-        if (tool.tier.ordinal() < neededTier(state)) return; // cannot harvest: no trigger
+        if (tool == null) {
+            // AUTO tool exists but is cooling down: queue the click and
+            // fly over as soon as it is ready (no re-click needed).
+            boolean hasAuto = d.gridPieces().stream().anyMatch(p -> p.kind == kind
+                    && p.mode == ToolMode.AUTO && !p.broken()
+                    && p.tier.harvestLevel() >= neededTier(state));
+            if (hasAuto) {
+                pendingMine.put(sp.getUUID(), new PendingMine(pos, kind,
+                        sp.level().getGameTime() + 100));
+                e.setCanceled(true);
+            }
+            return; // MANUAL/DISABLED only: player hand-mines
+        }
+        if (tool.tier.harvestLevel() < neededTier(state)) return; // cannot harvest: no trigger
         cancelMining(sp); // clear any previous target's crack stage
         activeMining.put(sp.getUUID(), new Mining(pos, kind, tool.id, state));
         e.setCanceled(true); // the flying tool digs, not the hand
@@ -390,7 +435,23 @@ public class RuntimeEvents {
     /** Advance AUTO mining one tick; called from the player tick. */
     private void tickMining(ServerPlayer sp, BackpackData d, long time) {
         Mining m = activeMining.get(sp.getUUID());
-        if (m == null) return;
+        if (m == null) {
+            PendingMine pending = pendingMine.get(sp.getUUID());
+            if (pending == null) return;
+            BlockState state = sp.level().getBlockState(pending.pos());
+            Piece tool = time <= pending.expireTick()
+                    && requiredKind(state, d) == pending.kind()
+                    && sp.distanceToSqr(pending.pos().getX() + 0.5,
+                            pending.pos().getY() + 0.5, pending.pos().getZ() + 0.5) <= 36.0
+                    ? readyAutoTool(sp, d, pending.kind()) : null;
+            if (tool == null) {
+                if (time > pending.expireTick()) pendingMine.remove(sp.getUUID());
+                return;
+            }
+            pendingMine.remove(sp.getUUID());
+            m = new Mining(pending.pos(), pending.kind(), tool.id, state);
+            activeMining.put(sp.getUUID(), m);
+        }
         Piece tool = d.byId(m.pieceId);
         BlockState state = sp.level().getBlockState(m.pos);
         // Re-validate every tick (server authoritative): tool still AUTO
@@ -543,7 +604,10 @@ public class RuntimeEvents {
         d.tickCooldowns();
         if (pendingSave.remove(sp.getUUID())) PlayerData.save(sp);
         if (pendingSync.remove(sp.getUUID())) ModNetwork.sync(sp);
-        if (sp.isCreative() || sp.isSpectator() || !sp.isAlive()) return;
+        if (sp.isCreative() || sp.isSpectator() || !sp.isAlive()) {
+            cancelMining(sp);
+            return;
+        }
         long time = sp.level().getGameTime();
         boolean dirty = false;
         tickMining(sp, d, time); // AUTO tool digging (left-click)
@@ -645,8 +709,7 @@ public class RuntimeEvents {
         }
         if (!hurt)
             return; // invulnerable/blocked: no durability or cooldown spent
-        if (sword.mode == ToolMode.AUTO)
-            ModNetwork.strikeEntity(sp, sword.id, target.getId());
+        ModNetwork.strikeEntity(sp, sword, target.getId()); // auto + manual lunge
         sp.level().playSound(null, target.getX(), target.getY(), target.getZ(),
                 SoundEvents.PLAYER_ATTACK_SWEEP, SoundSource.PLAYERS, 0.8f, 1.0f);
         if (sp.level() instanceof ServerLevel sl)
@@ -694,7 +757,7 @@ public class RuntimeEvents {
     }
 
     private LivingEntity findTarget(ServerPlayer sp, BackpackData d) {
-        AABB box = sp.getBoundingBox().inflate(5.5, 3.0, 5.5);
+        AABB box = sp.getBoundingBox().inflate(6.0, 6.0, 6.0);
         List<LivingEntity> candidates = new ArrayList<>();
         for (LivingEntity e : sp.level().getEntitiesOfClass(LivingEntity.class, box)) {
             if (e == sp || !e.isAlive() || e.isSpectator()) continue;
@@ -724,6 +787,9 @@ public class RuntimeEvents {
         if (e instanceof TamableAnimal t && t.isTame()) return Core.TARGET_PET;
         if (e instanceof net.minecraft.world.entity.animal.horse.AbstractHorse h
                 && h.isTamed()) return Core.TARGET_PET;
+        // Vanilla neutral mobs (enderman, piglin, wolf, bee...) are
+        // governed by the neutral toggle, not hostile/animal.
+        if (e instanceof net.minecraft.world.entity.NeutralMob) return Core.TARGET_NEUTRAL;
         if (e instanceof Enemy) return Core.TARGET_HOSTILE;
         if (e instanceof Animal) return Core.TARGET_ANIMAL;
         return Core.TARGET_NEUTRAL;

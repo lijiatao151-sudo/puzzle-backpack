@@ -85,6 +85,7 @@ public final class DataNbt {
             st.putInt("Count", s.count);
             st.putInt("Dur", s.durability);
             if (s.tag != null && !s.tag.isEmpty()) st.putString("Tag", s.tag);
+            if (s.mode != null && !s.mode.isEmpty()) st.putString("Mode", s.mode);
             pouch.add(st);
         }
         t.put("Pouch", pouch);
@@ -218,6 +219,7 @@ public final class DataNbt {
                     maxStack > 0 ? maxStack : 64, st.getInt("Count")));
             int dur = st.contains("Dur") ? st.getInt("Dur") : -1;
             d.pouch[i].durability = dur < 0 ? -1 : Math.min(1000000, dur);
+            d.pouch[i].mode = st.getString("Mode");
             String stag = st.getString("Tag");
             d.pouch[i].tag = stag.length() <= 8192 ? stag : "";
             if (d.pouch[i].count <= 0 || d.pouch[i].itemId.isEmpty()) d.pouch[i].clear();

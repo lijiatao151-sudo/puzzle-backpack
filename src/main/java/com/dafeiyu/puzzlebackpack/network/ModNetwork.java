@@ -39,7 +39,7 @@ public final class ModNetwork {
         MOVE_PIECE, PIECE_TO_TRAY, PIECE_TO_POUCH, SPLIT_PUZZLE, TOGGLE_TARGET,
         CHOOSE_UPGRADE, REROLL, POUCH_CLICK, BUILDING_CLICK, TOGGLE_BUILDING_MODE,
         REQUEST_SYNC, OPEN_BACKPACK,
-        PLACE_PUZZLE, CYCLE_MODE, SWAP_OFFHAND
+        PLACE_PUZZLE, CYCLE_MODE, SWAP_OFFHAND, SWAP_PIECES
     }
 
     public static final class ActionPacket {
@@ -118,9 +118,17 @@ public final class ModNetwork {
         public final int pieceId;
         public final int entityId;   // >=0 entity, -1 block
         public final BlockPos block; // null for entity strikes
+        public final String itemId;  // for manual tools that do not orbit
+        public final String tag;
         public StrikePacket(UUID player, int pieceId, int entityId, BlockPos block) {
+            this(player, pieceId, entityId, block, "", "");
+        }
+        public StrikePacket(UUID player, int pieceId, int entityId, BlockPos block,
+                            String itemId, String tag) {
             this.player = player; this.pieceId = pieceId;
             this.entityId = entityId; this.block = block;
+            this.itemId = itemId == null ? "" : itemId;
+            this.tag = tag == null ? "" : tag;
         }
         static void encode(StrikePacket p, FriendlyByteBuf buf) {
             buf.writeUUID(p.player);
@@ -128,19 +136,23 @@ public final class ModNetwork {
             buf.writeVarInt(p.entityId);
             buf.writeBoolean(p.block != null);
             if (p.block != null) buf.writeBlockPos(p.block);
+            buf.writeUtf(p.itemId);
+            buf.writeUtf(p.tag);
         }
         static StrikePacket decode(FriendlyByteBuf buf) {
             UUID player = buf.readUUID();
             int pieceId = buf.readVarInt();
             int entityId = buf.readVarInt();
             BlockPos block = buf.readBoolean() ? buf.readBlockPos() : null;
-            return new StrikePacket(player, pieceId, entityId, block);
+            return new StrikePacket(player, pieceId, entityId, block,
+                    buf.readUtf(256), buf.readUtf(8192));
         }
         static void handle(StrikePacket p, Supplier<NetworkEvent.Context> ctx) {
             NetworkEvent.Context c = ctx.get();
             c.enqueueWork(() -> net.minecraftforge.fml.DistExecutor.unsafeRunWhenOn(
                     net.minecraftforge.api.distmarker.Dist.CLIENT,
-                    () -> () -> OrbitClient.strike(p.player, p.pieceId, p.entityId, p.block)));
+                    () -> () -> OrbitClient.strike(p.player, p.pieceId, p.entityId, p.block,
+                            p.itemId, p.tag)));
             c.setPacketHandled(true);
         }
     }
@@ -197,9 +209,13 @@ public final class ModNetwork {
                 new OrbitPacket(player.getUUID(), List.of()));
     }
 
-    public static void strikeEntity(ServerPlayer player, int pieceId, int entityId) {
+    public static void strikeEntity(ServerPlayer player, Piece piece, int entityId) {
+        String itemId = piece.itemId;
+        if (itemId == null || itemId.isEmpty())
+            itemId = PieceItems.idOf(PieceItems.iconStack(piece));
         CHANNEL.send(PacketDistributor.TRACKING_ENTITY_AND_SELF.with(() -> player),
-                new StrikePacket(player.getUUID(), pieceId, entityId, null));
+                new StrikePacket(player.getUUID(), piece.id, entityId, null,
+                        itemId, piece.tag));
     }
 
     public static void strikeBlock(ServerPlayer player, int pieceId, BlockPos pos) {

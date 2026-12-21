@@ -51,6 +51,7 @@ public final class Core {
 
     public enum ToolTier {
         WOOD(59, 4, 2.0f, 40, 36, 30, 28),
+        GOLD(32, 4, 12.0f, 24, 22, 18, 16), // fast but fragile, harvest like wood
         STONE(131, 5, 4.0f, 35, 32, 26, 24),
         IRON(250, 6, 6.0f, 30, 28, 22, 20),
         DIAMOND(1561, 7, 8.0f, 25, 24, 18, 16),
@@ -60,6 +61,15 @@ public final class Core {
         ToolTier(int d, int dmg, float speed, int scd, int acd, int pcd, int shcd) {
             durability = d; swordDamage = dmg; mineSpeed = speed;
             swordCd = scd; axeCd = acd; pickCd = pcd; shovelCd = shcd;
+        }
+        /** Vanilla harvest level (gold = wood despite speed). */
+        public int harvestLevel() {
+            return switch (this) {
+                case WOOD, GOLD -> 0;
+                case STONE -> 1;
+                case IRON -> 2;
+                case DIAMOND, NETHERITE -> 3;
+            };
         }
         public int baseCooldown(PieceKind k) {
             return switch (k) {
@@ -218,8 +228,10 @@ public final class Core {
         public int durability = -1;
         /** Serialized item NBT so enchantments survive the pouch. */
         public String tag = "";
+        /** Tool mode name preserved through the pouch ("" = default). */
+        public String mode = "";
         public boolean empty() { return count <= 0 || itemId.isEmpty(); }
-        public void clear() { itemId = ""; count = 0; durability = -1; tag = ""; }
+        public void clear() { itemId = ""; count = 0; durability = -1; tag = ""; mode = ""; }
     }
 
     public static final class BackpackData {
@@ -271,7 +283,10 @@ public final class Core {
         /** Unlocked cells (legacy name kept for callers). */
         public int capacity() { return unlockedCount(); }
         /** Cells one expansion card eventually adds (a 2-cell puzzle piece). */
-        public int nextStageGain() { return unlockedCount() >= GRID_CELLS ? 0 : 2; }
+        /** Cells the next expansion card actually grants (1 at 53/54). */
+        public int nextStageGain() {
+            return Math.max(0, Math.min(2, GRID_CELLS - unlockedCount()));
+        }
 
         private void syncStageMirror() { stage = stageFromLegacyCapacity(unlockedCount()); }
 
@@ -365,8 +380,11 @@ public final class Core {
             return sb.toString();
         }
         public List<Piece> trayPieces() {
+            // Puzzle pieces first so expansion blocks never hide behind
+            // tools/materials on later tray pages.
             List<Piece> out = new ArrayList<>();
-            for (Piece p : pieces) if (!p.inGrid) out.add(p);
+            for (Piece p : pieces) if (!p.inGrid && p.kind == PieceKind.PUZZLE) out.add(p);
+            for (Piece p : pieces) if (!p.inGrid && p.kind != PieceKind.PUZZLE) out.add(p);
             return out;
         }
         public List<Piece> trayPuzzlePieces() {
@@ -449,6 +467,28 @@ public final class Core {
             return true;
         }
 
+        /** Swap two grid pieces' positions if both fit in each other's place. */
+        public boolean swapPieces(int idA, int rotA, int idB) {
+            Piece a = byId(idA), b = byId(idB);
+            if (a == null || b == null || a == b || !b.inGrid) return false;
+            if (a.kind == PieceKind.PUZZLE || b.kind == PieceKind.PUZZLE) return false;
+            int ax = a.x, ay = a.y, arot = a.rotation;
+            boolean aIn = a.inGrid;
+            int bx = b.x, by = b.y;
+            // Tentatively remove both, then test each in the other's spot.
+            a.inGrid = false; b.inGrid = false;
+            boolean ok = canPlace(a, bx, by, rotA) ;
+            if (ok) {
+                a.inGrid = true; a.x = bx; a.y = by; a.rotation = rotA & 3;
+                ok = aIn && canPlace(b, ax, ay, b.rotation);
+                if (ok) { b.inGrid = true; b.x = ax; b.y = ay; }
+                else { a.inGrid = aIn; a.x = ax; a.y = ay; a.rotation = arot; b.inGrid = true; }
+            } else {
+                a.inGrid = aIn; b.inGrid = true;
+            }
+            return ok;
+        }
+
         public boolean pieceToTray(int id) {
             Piece p = byId(id);
             if (p == null || p.kind == PieceKind.PUZZLE) return false;
@@ -491,7 +531,7 @@ public final class Core {
             p.puzzleSize = 1;
             Piece extra = new Piece(nextPieceId++, PieceKind.PUZZLE);
             extra.puzzleSize = 1;
-            pieces.add(extra);
+            pieces.add(pieces.indexOf(p) + 1, extra); // halves stay adjacent
             return true;
         }
 
@@ -601,9 +641,11 @@ public final class Core {
             offerCount++;
             switch (card) {
                 case BACKPACK -> {
-                    // 2-cell puzzle piece into the tray; cells unlock on drag.
+                    // Puzzle piece into the tray; cells unlock on drag.
+                    // At 53/54 only one cell remains: give a 1-cell piece
+                    // instead of a stranded half.
                     Piece p = add(PieceKind.PUZZLE, false, -1, -1, 0);
-                    p.puzzleSize = 2;
+                    p.puzzleSize = unlockedCount() >= GRID_CELLS - 1 ? 1 : 2;
                 }
                 case VITALITY -> { if (!vitalityAtCap()) vitality++; }
                 case LOOP_SPEED -> speedBonusPercent += 5;   // 熟能生巧 +5%, stacks

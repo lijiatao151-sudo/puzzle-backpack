@@ -44,34 +44,43 @@ public final class OrbitClient {
         final long startMs;
         final int entityId;      // >=0: lunge at entity
         final BlockPos block;    // non-null: lunge at block
-        Strike(int entityId, BlockPos block) {
+        final String itemId;     // manual tools do not orbit; render one-off
+        final String tag;
+        Strike(int entityId, BlockPos block, String itemId, String tag) {
             this.startMs = System.currentTimeMillis();
             this.entityId = entityId; this.block = block;
+            this.itemId = itemId; this.tag = tag;
         }
     }
 
     private static final long STRIKE_MS = 360;
     private static final Map<UUID, List<OrbitEntry>> ORBITS = new HashMap<>();
+    /** Players whose orbit list is known (incl. known-empty). */
+    private static final java.util.Set<UUID> KNOWN = new java.util.HashSet<>();
     private static final Map<String, Strike> STRIKES = new HashMap<>();
 
     public static void update(UUID player, List<OrbitEntry> entries) {
+        KNOWN.add(player);
         if (entries == null || entries.isEmpty()) ORBITS.remove(player);
         else ORBITS.put(player, entries);
     }
 
-    public static void strike(UUID player, int pieceId, int entityId, BlockPos block) {
-        STRIKES.put(player + ":" + pieceId, new Strike(entityId, block));
+    public static void strike(UUID player, int pieceId, int entityId, BlockPos block,
+                              String itemId, String tag) {
+        STRIKES.put(player + ":" + pieceId, new Strike(entityId, block, itemId, tag));
     }
 
     public static void reset() {
         ORBITS.clear();
+        KNOWN.clear();
         STRIKES.clear();
     }
 
     private static List<OrbitEntry> entriesFor(Minecraft mc, Player player) {
         List<OrbitEntry> entries = ORBITS.get(player.getUUID());
         if (entries != null) return entries;
-        if (player == mc.player && ClientData.get().initialized) {
+        if (player == mc.player && !KNOWN.contains(player.getUUID())
+                && ClientData.get().initialized) {
             // Fallback before the first orbit packet (e.g. just logged in).
             List<OrbitEntry> local = new ArrayList<>();
             for (Piece p : ClientData.get().orbitTools())
@@ -87,7 +96,8 @@ public final class OrbitClient {
         if (mc.player == null || mc.level == null) return;
         float partial = e.getPartialTick();
         Vec3 cam = mc.gameRenderer.getMainCamera().getPosition();
-        double time = System.currentTimeMillis() / 1000.0;
+        // Game time, not wall clock: pausing freezes the orbit.
+        double time = (mc.level.getGameTime() + partial) / 20.0;
         PoseStack pose = e.getPoseStack();
         MultiBufferSource.BufferSource buffers = mc.renderBuffers().bufferSource();
         boolean drew = false;
@@ -96,6 +106,7 @@ public final class OrbitClient {
             if (player.isSpectator() || player.isCreative() || !player.isAlive()) continue;
             if (player.distanceToSqr(mc.player) > 64 * 64) continue; // distance cull
             List<OrbitEntry> tools = entriesFor(mc, player);
+            drew |= renderManualStrikes(mc, player, tools, partial, cam, pose, buffers);
             if (tools.isEmpty()) continue;
             double px = Mth.lerp(partial, player.xo, player.getX());
             double py = Mth.lerp(partial, player.yo, player.getY());
@@ -113,6 +124,8 @@ public final class OrbitClient {
                 double angle = time * speed + slot * (Math.PI * 2 / ringCount)
                         + ring * 0.6;
                 double radius = Core.orbitRadius(ring) * (entry.broken ? 0.8 : 1.0);
+                if (player == mc.player && mc.options.getCameraType().isFirstPerson())
+                    radius *= 0.85; // keep tools out of the crosshair
                 double height = Core.orbitHeight(ring)
                         + Math.sin(time * 3.0 + i * 1.3) * 0.1
                         - (entry.broken ? 0.55 : 0.0);
@@ -167,6 +180,54 @@ public final class OrbitClient {
             long now = System.currentTimeMillis();
             STRIKES.values().removeIf(s -> now - s.startMs > STRIKE_MS * 4);
         }
+    }
+
+    /** Manual tools do not orbit, but their hit still lunges once. */
+    private static boolean renderManualStrikes(Minecraft mc, Player player,
+                                               List<OrbitEntry> orbiting, float partial,
+                                               Vec3 cam, PoseStack pose,
+                                               MultiBufferSource.BufferSource buffers) {
+        boolean drew = false;
+        String prefix = player.getUUID() + ":";
+        for (Map.Entry<String, Strike> en : STRIKES.entrySet()) {
+            if (!en.getKey().startsWith(prefix)) continue;
+            int pieceId;
+            try { pieceId = Integer.parseInt(en.getKey().substring(prefix.length())); }
+            catch (NumberFormatException e) { continue; }
+            boolean isOrbiting = false;
+            for (OrbitEntry e : orbiting) if (e.pieceId == pieceId) { isOrbiting = true; break; }
+            if (isOrbiting) continue; // orbit loop already animates it
+            Strike strike = en.getValue();
+            if (strike.itemId == null || strike.itemId.isEmpty()) continue;
+            double t = (System.currentTimeMillis() - strike.startMs) / (double) STRIKE_MS;
+            if (t >= 1.0) continue;
+            Vec3 target = strikeTarget(mc, strike, partial);
+            if (target == null) continue;
+            Vec3 from = new Vec3(
+                    Mth.lerp(partial, player.xo, player.getX()),
+                    Mth.lerp(partial, player.yo, player.getY()) + 1.2,
+                    Mth.lerp(partial, player.zo, player.getZ()));
+            double f = Math.sin(Math.PI * t);
+            f = f * f * (3 - 2 * f);
+            Vec3 pos = from.lerp(target, f * 0.92);
+            ItemStack stack = com.dafeiyu.puzzlebackpack.util.PieceItems
+                    .stackOf(strike.itemId, 1, strike.tag);
+            if (stack.isEmpty()) continue;
+            int light = LevelRenderer.getLightColor(mc.level, BlockPos.containing(pos));
+            pose.pushPose();
+            pose.translate(pos.x - cam.x, pos.y - cam.y, pos.z - cam.z);
+            double dx = target.x - pos.x, dz = target.z - pos.z;
+            if (dx * dx + dz * dz > 1.0e-4)
+                pose.mulPose(Axis.YP.rotationDegrees(
+                        (float) Math.toDegrees(Math.atan2(-dx, dz))));
+            pose.mulPose(Axis.ZP.rotationDegrees(45.0f + (float) (f * 55.0)));
+            pose.scale(0.7f, 0.7f, 0.7f);
+            mc.getItemRenderer().renderStatic(stack, ItemDisplayContext.GROUND,
+                    light, OverlayTexture.NO_OVERLAY, pose, buffers, mc.level, 0);
+            pose.popPose();
+            drew = true;
+        }
+        return drew;
     }
 
     private static Vec3 strikeTarget(Minecraft mc, Strike strike, float partial) {

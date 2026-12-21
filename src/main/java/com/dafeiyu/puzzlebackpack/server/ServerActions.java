@@ -126,7 +126,7 @@ public final class ServerActions {
         // a hacked client must not rearrange state from anywhere.
         boolean menuAction = switch (p.action) {
             case MOVE_PIECE, PIECE_TO_TRAY, PIECE_TO_POUCH, SPLIT_PUZZLE,
-                 PLACE_PUZZLE, CYCLE_MODE, TOGGLE_TARGET, POUCH_CLICK,
+                 PLACE_PUZZLE, CYCLE_MODE, TOGGLE_TARGET, POUCH_CLICK, SWAP_PIECES,
                  BUILDING_CLICK -> true;
             default -> false;
         };
@@ -156,6 +156,7 @@ public final class ServerActions {
             case SPLIT_PUZZLE -> changed = d.splitPuzzle(p.a);
             case PLACE_PUZZLE -> changed = d.placePuzzlePiece(p.a, p.b, p.c, p.d);
             case CYCLE_MODE -> changed = d.cycleToolMode(p.a);
+            case SWAP_PIECES -> changed = d.swapPieces(p.a, p.b, p.c);
             case SWAP_OFFHAND -> changed = swapOffhand(player, d);
             case TOGGLE_TARGET -> {
                 // Only the five real target bits may be toggled.
@@ -243,8 +244,12 @@ public final class ServerActions {
 
     private static boolean pieceToPouch(ServerPlayer player, BackpackData d, int pieceId) {
         Piece piece = d.byId(pieceId);
-        // Puzzle pieces never return to the pouch (would dupe split singles).
-        if (piece == null || piece.inGrid || piece.kind == PieceKind.PUZZLE) return false;
+        // Puzzle pieces never return to the pouch (would dupe split
+        // singles) -- except on a full 54/54 board, where leftovers
+        // would otherwise strand in the tray forever.
+        if (piece == null || piece.inGrid) return false;
+        if (piece.kind == PieceKind.PUZZLE
+                && d.unlockedCount() < Core.GRID_CELLS) return false;
         String itemId = piece.itemId;
         if (itemId == null || itemId.isEmpty()) {
             itemId = PieceItems.idOf(PieceItems.iconStack(piece));
@@ -254,6 +259,14 @@ public final class ServerActions {
         int count = piece.kind == PieceKind.MATERIAL ? Math.max(1, piece.count) : 1;
         int remainder = d.pouchAdd(itemId, count, stack.getMaxStackSize(),
                 piece.isTool() ? piece.durability : -1, piece.tag);
+        if (remainder <= 0 && piece.isTool()) {
+            for (PouchSlot s : d.pouch)
+                if (!s.empty() && s.itemId.equals(itemId)
+                        && s.durability == piece.durability) {
+                    s.mode = piece.mode.name();
+                    break;
+                }
+        }
         if (remainder <= 0) {
             d.pieces.remove(piece);
             return true;
@@ -317,6 +330,10 @@ public final class ServerActions {
                 slot.clear();
             } else {
                 piece.tag = slot.tag == null ? "" : slot.tag;
+                try {
+                    if (slot.mode != null && !slot.mode.isEmpty())
+                        piece.mode = ToolMode.valueOf(slot.mode);
+                } catch (Exception ignored) { }
                 if (slot.durability >= 0 && piece.isTool())
                     piece.durability = Math.min(piece.maxDurability, slot.durability);
                 d.nextPieceId++;

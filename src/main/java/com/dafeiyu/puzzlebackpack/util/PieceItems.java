@@ -69,8 +69,10 @@ public final class PieceItems {
             if (t.getTier() == Tiers.DIAMOND) return ToolTier.DIAMOND;
             if (t.getTier() == Tiers.IRON) return ToolTier.IRON;
             if (t.getTier() == Tiers.STONE) return ToolTier.STONE;
-            if (t.getTier() == Tiers.WOOD || t.getTier() == Tiers.GOLD) return ToolTier.WOOD;
+            if (t.getTier() == Tiers.GOLD) return ToolTier.GOLD;
+            if (t.getTier() == Tiers.WOOD) return ToolTier.WOOD;
         }
+        if (id.contains("golden") || id.contains("gold_")) return ToolTier.GOLD;
         if (id.contains("netherite")) return ToolTier.NETHERITE;
         if (id.contains("diamond")) return ToolTier.DIAMOND;
         if (id.contains("iron")) return ToolTier.IRON;

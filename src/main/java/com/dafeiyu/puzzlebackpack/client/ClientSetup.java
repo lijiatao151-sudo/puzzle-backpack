@@ -91,7 +91,8 @@ public final class ClientSetup {
                     int y = screenH - 54; // above hearts/armour rows
                     g.fill(x, y, x + barW, y + 3, 0xAA373737);
                     int need = Math.max(1, d.xpForNextLevel());
-                    g.fill(x, y, x + Math.min(barW, barW * d.xp / need), y + 3, 0xFF35B6D9);
+                    float xpFrac = Math.max(0f, Math.min(1f, (float) d.xp / need));
+                    g.fill(x, y, x + (int) (barW * xpFrac), y + 3, 0xFF35B6D9);
                     String label = "Lv." + d.level;
                     g.drawString(mc.font, label, x - mc.font.width(label) - 4, y - 3,
                             0xFF35B6D9, true);

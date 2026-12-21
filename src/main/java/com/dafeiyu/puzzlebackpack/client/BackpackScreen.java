@@ -38,6 +38,16 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
     // A plain click without dragging keeps click-to-pick/click-to-place.
     private double dragStartX, dragStartY;
     private boolean dragging = false;
+    /** Grab offset inside the held piece so it does not jump on pickup. */
+    private int heldOffsetX = 0, heldOffsetY = 0;
+
+    private void rotateHeld() {
+        Piece p = data().byId(heldPieceId);
+        if (p == null || p.cellCount() <= 1) return; // 1-cell: nothing to rotate
+        // 2-cell pieces only have two orientations: toggle directly.
+        heldRotation = p.cellCount() == 2 ? (heldRotation + 1) & 1
+                : (heldRotation + 1) & 3;
+    }
 
     public BackpackScreen(BackpackMenu menu, Inventory inv, Component title) {
         super(menu, inv, title);
@@ -98,7 +108,8 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
         int barX = x + 116, barW = 40;
         g.fill(barX, ty + 2, barX + barW, ty + 7, 0xFF373737);
         int need = Math.max(1, d.xpForNextLevel());
-        g.fill(barX, ty + 2, barX + Math.min(barW, barW * d.xp / need), ty + 7, 0xFF35B6D9); // cyan, video
+        float xpFrac = Math.max(0f, Math.min(1f, (float) d.xp / need));
+        g.fill(barX, ty + 2, barX + (int) (barW * xpFrac), ty + 7, 0xFF35B6D9); // cyan, video
         g.drawString(font, "Lv." + d.level, barX + barW + 4, ty, UiLayout.TEXT, false);
 
         drawGrid(g, x, y, d);
@@ -278,7 +289,7 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
             Piece p = tray.get(idx);
             if (p.id == heldPieceId) continue;
             if (p.kind == PieceKind.PUZZLE) {
-                for (int[] c : Core.rotatedCells(p.kind, p.puzzleSize, 0)) {
+                for (int[] c : Core.rotatedCells(p.kind, p.puzzleSize, p.rotation)) {
                     g.fill(ex + 6 + c[0] * 12, ey + 3 + c[1] * 11,
                             ex + 6 + c[0] * 12 + 11, ey + 3 + c[1] * 11 + 10,
                             UiLayout.pieceColor(p.kind));
@@ -351,6 +362,7 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
                 // validity preview on the hovered grid cells
                 int[] cell = gridCellAt(mouseX, mouseY);
                 if (cell != null) {
+                    cell = new int[]{cell[0] - heldOffsetX, cell[1] - heldOffsetY};
                     boolean ok = p.kind == PieceKind.PUZZLE
                             ? data().canPlacePuzzle(p, cell[0], cell[1], heldRotation)
                             : data().canPlace(p, cell[0], cell[1], heldRotation);
@@ -365,7 +377,8 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
                                 ok ? 0x6600FF00 : 0x66FF0000);
                     }
                 }
-                int gx = mouseX - UiLayout.CELL / 2, gy = mouseY - UiLayout.CELL / 2;
+                int gx = mouseX - UiLayout.CELL / 2 - heldOffsetX * UiLayout.CELL;
+                int gy = mouseY - UiLayout.CELL / 2 - heldOffsetY * UiLayout.CELL;
                 drawPiece(g, gx, gy, p, 0, 0, heldRotation);
             }
         }
@@ -474,7 +487,7 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
     public boolean mouseClicked(double mx, double my, int button) {
         BackpackData d = data();
         if (heldPieceId >= 0 && d.byId(heldPieceId) == null) heldPieceId = -1;
-        boolean altOrShift = hasAltDown() || hasShiftDown();
+        boolean altOrShift = hasAltDown(); // bottom hint says Alt; Shift is crafting
         // Carrying a vanilla stack (armour/offhand/crafting): custom
         // areas must not fire actions underneath it.
         if (!menu.getCarried().isEmpty()
@@ -488,7 +501,7 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
         }
         // Right-click while holding a piece rotates it (same as R).
         if (button == 1 && heldPieceId >= 0) {
-            heldRotation = (heldRotation + 1) & 3;
+            rotateHeld();
             return true;
         }
         // target buttons
@@ -526,14 +539,17 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
         Piece trayPiece = trayPieceAt(mx, my);
         if (trayPiece != null) {
             if (button == 1 && trayPiece.kind == PieceKind.PUZZLE) {
-                ModNetwork.sendAction(new ActionPacket(Action.SPLIT_PUZZLE, trayPiece.id, 0, 0, 0));
+                if (trayPiece.puzzleSize >= 2)
+                    ModNetwork.sendAction(new ActionPacket(Action.SPLIT_PUZZLE, trayPiece.id, 0, 0, 0));
             } else if (button == 1 && trayPiece.isTool()) {
                 ModNetwork.sendAction(new ActionPacket(Action.CYCLE_MODE, trayPiece.id, 0, 0, 0));
             } else if (altOrShift && heldPieceId < 0) {
+                // Puzzle pieces only recycle on a full board (server checks).
                 ModNetwork.sendAction(new ActionPacket(Action.PIECE_TO_POUCH, trayPiece.id, 0, 0, 0));
             } else if (heldPieceId < 0 && button == 0) {
                 heldPieceId = trayPiece.id;
                 heldRotation = trayPiece.rotation;
+                heldOffsetX = 0; heldOffsetY = 0;
                 dragStartX = mx; dragStartY = my; dragging = false;
             } else {
                 returnHeldToTray();
@@ -551,17 +567,26 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
         if (cell != null) {
             if (heldPieceId >= 0 && button == 0) {
                 Piece p = d.byId(heldPieceId);
+                int tx = cell[0] - heldOffsetX, ty = cell[1] - heldOffsetY;
                 if (p != null && p.kind == PieceKind.PUZZLE) {
                     // drag onto locked cells to unlock them
-                    if (d.canPlacePuzzle(p, cell[0], cell[1], heldRotation)) {
+                    if (d.canPlacePuzzle(p, tx, ty, heldRotation)) {
                         ModNetwork.sendAction(new ActionPacket(Action.PLACE_PUZZLE,
-                                heldPieceId, cell[0], cell[1], heldRotation));
+                                heldPieceId, tx, ty, heldRotation));
                         heldPieceId = -1;
                     }
-                } else if (p != null && d.canPlace(p, cell[0], cell[1], heldRotation)) {
+                } else if (p != null && d.canPlace(p, tx, ty, heldRotation)) {
                     ModNetwork.sendAction(new ActionPacket(Action.MOVE_PIECE,
-                            heldPieceId, cell[0], cell[1], heldRotation));
+                            heldPieceId, tx, ty, heldRotation));
                     heldPieceId = -1;
+                } else if (p != null) {
+                    // Occupied: try swapping with the piece under the cursor.
+                    Piece other = gridPieceAt(cell[0], cell[1]);
+                    if (other != null && other.id != heldPieceId) {
+                        ModNetwork.sendAction(new ActionPacket(Action.SWAP_PIECES,
+                                heldPieceId, heldRotation, other.id, 0));
+                        heldPieceId = -1;
+                    }
                 }
                 return true;
             }
@@ -575,6 +600,8 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
                 } else if (button == 0) {
                     heldPieceId = p.id;
                     heldRotation = p.rotation;
+                    heldOffsetX = cell[0] - p.x;
+                    heldOffsetY = cell[1] - p.y;
                     dragStartX = mx; dragStartY = my; dragging = false;
                 }
                 return true;
@@ -601,17 +628,18 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
             Piece p = d.byId(heldPieceId);
             int[] cell = gridCellAt(mx, my);
             if (p != null && cell != null) {
+                int tx = cell[0] - heldOffsetX, ty = cell[1] - heldOffsetY;
                 if (p.kind == PieceKind.PUZZLE
-                        && d.canPlacePuzzle(p, cell[0], cell[1], heldRotation)) {
+                        && d.canPlacePuzzle(p, tx, ty, heldRotation)) {
                     ModNetwork.sendAction(new ActionPacket(Action.PLACE_PUZZLE,
-                            heldPieceId, cell[0], cell[1], heldRotation));
+                            heldPieceId, tx, ty, heldRotation));
                     heldPieceId = -1;
                     return true;
                 }
                 if (p.kind != PieceKind.PUZZLE
-                        && d.canPlace(p, cell[0], cell[1], heldRotation)) {
+                        && d.canPlace(p, tx, ty, heldRotation)) {
                     ModNetwork.sendAction(new ActionPacket(Action.MOVE_PIECE,
-                            heldPieceId, cell[0], cell[1], heldRotation));
+                            heldPieceId, tx, ty, heldRotation));
                     heldPieceId = -1;
                     return true;
                 }
@@ -653,7 +681,7 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
     public boolean keyPressed(int key, int scan, int mods) {
         // Respect the player's own key bindings instead of hardcoding.
         if (ClientSetup.KEY_ROTATE.matches(key, scan)) {
-            if (heldPieceId >= 0) heldRotation = (heldRotation + 1) & 3;
+            rotateHeld();
             return true;
         }
         if (minecraft != null && minecraft.options.keySwapOffhand.matches(key, scan)) {
