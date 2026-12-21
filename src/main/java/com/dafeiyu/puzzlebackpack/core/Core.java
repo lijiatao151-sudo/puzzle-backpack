@@ -116,6 +116,50 @@ public final class Core {
     /** Strip garbage bits from a persisted / client-supplied target mask. */
     public static int sanitizeTargetMask(int mask) { return mask & ALL_TARGET_BITS; }
 
+    /**
+     * Vanilla Player.getDestroySpeed modifiers (1.20.1), as a multiplier on
+     * the grid tool's own speed: Haste +20% per level, Mining Fatigue
+     * x0.3/0.09/0.0027/0.00081 by amplifier, underwater without Aqua
+     * Affinity /5, airborne /5. Amplifiers are -1 when the effect is absent.
+     * BreakSpeed replaces the vanilla speed wholesale, so without this a
+     * beacon's Haste II (or an elder guardian's fatigue) did nothing.
+     */
+    public static float miningSpeedMultiplier(int hasteAmp, int fatigueAmp,
+            boolean waterSlow, boolean airborne) {
+        float m = 1.0f;
+        if (hasteAmp >= 0) m *= 1.0f + 0.2f * (Math.min(hasteAmp, 255) + 1);
+        if (fatigueAmp >= 0) {
+            m *= switch (Math.min(fatigueAmp, 3)) {
+                case 0 -> 0.3f;
+                case 1 -> 0.09f;
+                case 2 -> 0.0027f;
+                default -> 0.00081f;
+            };
+        }
+        if (waterSlow) m /= 5.0f;
+        if (airborne) m /= 5.0f;
+        return m;
+    }
+
+    /**
+     * One sword hit with vanilla enchantment/effect math (1.20.1):
+     * Sharpness 1+0.5/level past the first, Smite/Bane of Arthropods
+     * +2.5/level against undead/arthropods, Strength +3/level, Weakness
+     * -4/level, falling critical x1.5 on the total. Amplifiers -1 = absent.
+     */
+    public static float swordHitDamage(float base, int sharpness, int smite,
+            int bane, boolean undead, boolean arthropod, int strengthAmp,
+            int weaknessAmp, boolean critical) {
+        float dmg = Math.max(0.0f, base);
+        if (sharpness > 0) dmg += 1.0f + 0.5f * (Math.min(sharpness, 255) - 1);
+        if (undead && smite > 0) dmg += 2.5f * Math.min(smite, 255);
+        if (arthropod && bane > 0) dmg += 2.5f * Math.min(bane, 255);
+        if (strengthAmp >= 0) dmg += 3.0f * (Math.min(strengthAmp, 255) + 1);
+        if (weaknessAmp >= 0) dmg -= 4.0f * (Math.min(weaknessAmp, 255) + 1);
+        if (critical) dmg *= 1.5f;
+        return Math.max(0.0f, dmg);
+    }
+
     public static final int GRID_W = 9, GRID_H = 6, GRID_CELLS = GRID_W * GRID_H; // 54
     public static final int START_UNLOCKED = 15;
     public static final int POUCH_SLOTS = 6;

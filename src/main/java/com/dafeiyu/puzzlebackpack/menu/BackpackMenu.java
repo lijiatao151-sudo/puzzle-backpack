@@ -52,7 +52,11 @@ public class BackpackMenu extends AbstractContainerMenu {
             addSlot(new Slot(inv, 39 - i, 8, 10 + i * 18) {
                 @Override public boolean mayPlace(ItemStack stack) {
                     if (stack.getItem() instanceof ArmorItem a) return a.getEquipmentSlot() == slotType;
-                    return slotType == EquipmentSlot.CHEST && stack.getItem() instanceof ElytraItem;
+                    if (slotType == EquipmentSlot.CHEST && stack.getItem() instanceof ElytraItem)
+                        return true;
+                    // Vanilla also equips carved pumpkins / mob heads in
+                    // the helmet slot (Equipable, not ArmorItem).
+                    return inv.player.getEquipmentSlotForItem(stack) == slotType;
                 }
                 @Override public int getMaxStackSize() { return 1; }
                 /** Vanilla armour silhouette while the slot is empty. */

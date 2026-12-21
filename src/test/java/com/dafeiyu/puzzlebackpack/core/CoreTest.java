@@ -967,4 +967,107 @@ class CoreTest {
         assertEquals(List.of(netherite, wood), d.readyAutoSwords(),
                 "weak sword must not consume the shared 10-tick hit window");
     }
+
+    @Test void miningSpeedMultiplierMatchesVanilla() {
+        assertEquals(1.0f, Core.miningSpeedMultiplier(-1, -1, false, false), 1e-6);
+        assertEquals(1.2f, Core.miningSpeedMultiplier(0, -1, false, false), 1e-6); // Haste I
+        assertEquals(1.4f, Core.miningSpeedMultiplier(1, -1, false, false), 1e-6); // beacon Haste II
+        assertEquals(0.3f, Core.miningSpeedMultiplier(-1, 0, false, false), 1e-6);
+        assertEquals(0.09f, Core.miningSpeedMultiplier(-1, 1, false, false), 1e-6);
+        assertEquals(0.0027f, Core.miningSpeedMultiplier(-1, 2, false, false), 1e-6); // elder guardian
+        assertEquals(0.00081f, Core.miningSpeedMultiplier(-1, 9, false, false), 1e-6);
+        assertEquals(0.2f, Core.miningSpeedMultiplier(-1, -1, true, false), 1e-6); // water, no Aqua
+        assertEquals(0.2f, Core.miningSpeedMultiplier(-1, -1, false, true), 1e-6); // airborne
+        assertEquals(1.4f / 25.0f, Core.miningSpeedMultiplier(1, -1, true, true), 1e-6);
+    }
+
+    @Test void swordHitDamageMatchesVanillaMath() {
+        // base, sharp, smite, bane, undead, arthropod, strengthAmp, weaknessAmp, crit
+        assertEquals(7.0f, Core.swordHitDamage(7, 0, 0, 0, false, false, -1, -1, false), 1e-6);
+        assertEquals(10.0f, Core.swordHitDamage(7, 5, 0, 0, false, false, -1, -1, false), 1e-6); // Sharp V +3
+        assertEquals(19.5f, Core.swordHitDamage(7, 0, 5, 0, true, false, -1, -1, false), 1e-6); // Smite V
+        assertEquals(7.0f, Core.swordHitDamage(7, 0, 5, 0, false, false, -1, -1, false), 1e-6); // smite vs living
+        assertEquals(14.5f, Core.swordHitDamage(7, 0, 0, 3, false, true, -1, -1, false), 1e-6); // Bane III
+        assertEquals(13.0f, Core.swordHitDamage(7, 0, 0, 0, false, false, 1, -1, false), 1e-6); // Strength II +6
+        assertEquals(3.0f, Core.swordHitDamage(7, 0, 0, 0, false, false, -1, 0, false), 1e-6); // Weakness -4
+        assertEquals(0.0f, Core.swordHitDamage(4, 0, 0, 0, false, false, -1, 1, false), 1e-6); // floored
+        assertEquals(15.0f, Core.swordHitDamage(7, 5, 0, 0, false, false, -1, -1, true), 1e-6); // crit x1.5 total
+    }
+
+    @Test void swapAndTrayFailureBranchesRestoreState() {
+        BackpackData d = BackpackData.createStarter(3);
+        Piece sword = d.pieces.get(0), gear = d.pieces.get(1);
+        int sx = sword.x, sy = sword.y, gx = gear.x, gy = gear.y;
+        assertFalse(d.swapPieces(sword.id, 0, sword.id)); // same piece
+        assertFalse(d.swapPieces(sword.id, 0, 99999)); // missing target
+        Piece tray = d.trayPieces().get(0);
+        assertFalse(d.swapPieces(tray.id, 0, gear.id)); // tray piece cannot swap in
+        assertEquals(sx, sword.x); assertEquals(sy, sword.y);
+        assertEquals(gx, gear.x); assertEquals(gy, gear.y);
+        assertTrue(sword.inGrid && gear.inGrid);
+        // Puzzle pieces never go to tray via pieceToTray / split below size 2.
+        Piece puzzle = new Piece(900, PieceKind.PUZZLE); puzzle.puzzleSize = 1;
+        d.pieces.add(puzzle);
+        assertFalse(d.pieceToTray(puzzle.id));
+        assertFalse(d.splitPuzzle(puzzle.id));
+        assertFalse(d.cycleToolMode(gear.id)); // non-tool mode cycle refused
+        assertFalse(d.cycleToolMode(99999));
+    }
+
+    @Test void pouchConsumeAndBuildingTakeBranches() {
+        BackpackData d = new BackpackData();
+        assertEquals(0, d.pouchAdd("minecraft:gold_ingot", 100, 64));
+        assertFalse(d.pouchConsume("minecraft:gold_ingot", 101)); // insufficient: untouched
+        assertEquals(100, d.pouchCount("minecraft:gold_ingot"));
+        assertFalse(d.pouchConsume("minecraft:gold_ingot", 0));
+        assertTrue(d.pouchConsume("minecraft:gold_ingot", 64)); // drains first slot, clears it
+        assertEquals(36, d.pouchCount("minecraft:gold_ingot"));
+        assertTrue(d.pouchConsume("minecraft:gold_ingot", 36));
+        assertEquals(0, d.pouchCount("minecraft:gold_ingot"));
+        d.buildingAdd("minecraft:stone", 3);
+        assertTrue(d.buildingTakeOne()); assertEquals(2, d.buildingCount);
+        assertTrue(d.buildingTakeOne()); assertTrue(d.buildingTakeOne());
+        assertEquals(0, d.buildingCount);
+        assertFalse(d.buildingTakeOne()); // empty: no negative count
+        assertEquals(0, d.buildingCount);
+    }
+
+    @Test void maskStageAndLegacyUnlockBranches() {
+        BackpackData d = new BackpackData();
+        d.setUnlockedMask(-1L); // excess bits beyond 54 ignored
+        assertEquals(54, d.unlockedCount());
+        d.setUnlockedMask(0L);
+        assertEquals(0, d.unlockedCount());
+        assertEquals(0, Core.stageFromLegacyCapacity(0));
+        assertEquals(0, Core.stageFromLegacyCapacity(14));
+        assertEquals(5, Core.stageFromLegacyCapacity(54));
+        assertEquals(5, Core.stageFromLegacyCapacity(9999));
+        d.unlockFirstCells(-5); assertEquals(0, d.unlockedCount());
+        d.unlockFirstCells(9999); assertEquals(54, d.unlockedCount());
+        d.unlockRectangle(99, 99); assertEquals(54, d.unlockedCount());
+        d.unlockRectangle(0, 0); assertEquals(0, d.unlockedCount());
+        assertEquals(2, d.nextStageGain());
+        d.unlockFirstCells(53); assertEquals(1, d.nextStageGain());
+        d.unlockFirstCells(54); assertEquals(0, d.nextStageGain());
+    }
+
+    @Test void trayOrderKillHealAndDurabilityBranches() {
+        BackpackData d = BackpackData.createStarter(5);
+        Piece puzzle = new Piece(901, PieceKind.PUZZLE); puzzle.puzzleSize = 2;
+        d.pieces.add(puzzle); // added last, still listed first in tray
+        assertEquals(puzzle, d.trayPieces().get(0));
+        assertEquals(2, d.trayPuzzleCells());
+        d.killingStacks = 99; assertEquals(5.0f, d.killHealAmount(), 1e-6);
+        d.killingStacks = -3; assertEquals(0.0f, d.killHealAmount(), 1e-6);
+        Piece tool = d.pieces.get(0); tool.durability = 10; tool.maxDurability = 59;
+        d.frugalPercent = 80;
+        assertFalse(d.useDurability(tool, 79)); // frugal saves
+        assertEquals(10, tool.durability);
+        assertTrue(d.useDurability(tool, 80)); // boundary: consumed
+        assertEquals(9, tool.durability);
+        tool.durability = 0;
+        assertFalse(d.useDurability(tool, 99)); // broken: no negative
+        assertFalse(d.useDurability(null, 99));
+        assertFalse(d.useDurability(d.pieces.get(1), 99)); // gear is not a tool
+    }
 }

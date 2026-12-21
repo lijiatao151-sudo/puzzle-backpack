@@ -27,6 +27,8 @@ import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.BucketItem;
 import net.minecraft.world.food.FoodProperties;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.effect.MobEffects;
+import net.minecraft.world.item.enchantment.EnchantmentHelper;
 import net.minecraft.world.item.enchantment.Enchantments;
 import net.minecraft.world.item.context.BlockPlaceContext;
 import net.minecraft.world.item.context.UseOnContext;
@@ -79,6 +81,15 @@ public class RuntimeEvents {
      *  and one player's entries can be dropped on respawn/dimension change. */
     private record SwordKey(UUID attacker, int targetId) {}
     private final Map<SwordKey, Long> nextSwordHitTick = new HashMap<>();
+    /** Manual break: the grid tool temporarily held so vanilla's
+     *  hasCorrectToolForDrops / Fortune / Silk Touch / XP-after-break
+     *  see it (empty hand = no drops at all from stone/ores). Restored
+     *  on the next player tick, before the inventory sweep can eat it. */
+    private record HeldSwap(ItemStack toolStack, ItemStack original) {}
+    private final Map<UUID, HeldSwap> pendingHeldRestore = new HashMap<>();
+    /** True while finishMining's destroyBlock runs (held already swapped
+     *  synchronously there; onBlockBreak must not swap again). */
+    private boolean autoBreakInProgress = false;
     private final Set<UUID> pendingSave = new HashSet<>();
     private final Set<UUID> pendingSync = new HashSet<>();
 
@@ -100,6 +111,7 @@ public class RuntimeEvents {
     @SubscribeEvent
     public void onLogout(PlayerEvent.PlayerLoggedOutEvent e) {
         if (e.getEntity() instanceof ServerPlayer sp) {
+            restoreHeld(sp);
             cancelMining(sp);
             pendingMine.remove(sp.getUUID());
             pendingSave.remove(sp.getUUID());
@@ -140,6 +152,7 @@ public class RuntimeEvents {
     @SubscribeEvent
     public void onChangeGameMode(PlayerEvent.PlayerChangeGameModeEvent e) {
         if (e.getEntity() instanceof ServerPlayer sp && !fake(sp)) {
+            restoreHeld(sp);
             ModNetwork.forgetOrbitSignature(sp);
             ServerActions.applyVitality(sp);
             ServerActions.syncAndSave(sp);
@@ -152,6 +165,7 @@ public class RuntimeEvents {
                 && e.getEntity() instanceof ServerPlayer clone) {
             // Same UUID, new body: mining/drop-routing/sword transients
             // keyed to the old body must not carry over.
+            restoreHeld(orig);
             cancelMining(orig);
             clearPlayerTransient(clone);
             PlayerData.onClone(orig, clone);
@@ -161,6 +175,7 @@ public class RuntimeEvents {
     @SubscribeEvent
     public void onRespawn(PlayerEvent.PlayerRespawnEvent e) {
         if (e.getEntity() instanceof ServerPlayer sp && !fake(sp)) {
+            restoreHeld(sp);
             cancelMining(sp);
             clearPlayerTransient(sp);
             ModNetwork.forgetOrbitSignature(sp);
@@ -172,11 +187,37 @@ public class RuntimeEvents {
     @SubscribeEvent
     public void onDimension(PlayerEvent.PlayerChangedDimensionEvent e) {
         if (e.getEntity() instanceof ServerPlayer sp && !fake(sp)) {
+            restoreHeld(sp);
             cancelMining(sp); // crack stage / target was in the old dimension
             clearPlayerTransient(sp);
             ModNetwork.forgetOrbitSignature(sp);
             ServerActions.syncAndSave(sp);
         }
+    }
+
+    /** Put back whatever a manual break displaced from the main hand.
+     *  If the temporary tool stack is no longer held (moved/broken in
+     *  the sub-tick window), the original goes to the pouch instead of
+     *  being overwritten or deleted. */
+    private void restoreHeld(ServerPlayer sp) {
+        HeldSwap swap = pendingHeldRestore.remove(sp.getUUID());
+        if (swap == null) return;
+        if (sp.getMainHandItem() == swap.toolStack()) {
+            sp.setItemInHand(InteractionHand.MAIN_HAND, swap.original());
+        } else if (!swap.original().isEmpty()) {
+            ServerActions.routeStack(sp, swap.original().copy());
+        }
+    }
+
+    /** Vanilla destroy-speed modifiers for the grid tool (see Core). */
+    private float miningMultiplier(ServerPlayer sp) {
+        var haste = sp.getEffect(MobEffects.DIG_SPEED);
+        var fatigue = sp.getEffect(MobEffects.DIG_SLOWDOWN);
+        return Core.miningSpeedMultiplier(
+                haste == null ? -1 : haste.getAmplifier(),
+                fatigue == null ? -1 : fatigue.getAmplifier(),
+                sp.isInWater() && !EnchantmentHelper.hasAquaAffinity(sp),
+                !sp.onGround());
     }
 
     /** Drop every per-player transient keyed to the old body/dimension:
@@ -356,7 +397,8 @@ public class RuntimeEvents {
         Piece tool = readyTool(d, kind, neededTier(e.getState()));
         if (tool != null) {
             int eff = PieceItems.enchantLevel(tool, Enchantments.BLOCK_EFFICIENCY);
-            e.setNewSpeed(tool.tier.mineSpeed + (eff > 0 ? eff * eff + 1 : 0));
+            e.setNewSpeed((tool.tier.mineSpeed + (eff > 0 ? eff * eff + 1 : 0))
+                    * miningMultiplier(sp));
         }
         else e.setNewSpeed(Math.max(0.2f, e.getOriginalSpeed() * 0.25f));
     }
@@ -414,6 +456,18 @@ public class RuntimeEvents {
         // let it grow (and slow that scan) without bound.
         while (lastBreak.size() > 512) lastBreak.remove(0);
         if (tool != null) {
+            if (!autoBreakInProgress) {
+                // Vanilla decides drops/XP from the HELD stack after this
+                // event: empty hand fails hasCorrectToolForDrops on
+                // stone/ores (no drops, no XP) and Fortune/Silk Touch on
+                // the grid tool never apply. Hold the tool until the
+                // next tick restores the original hand contents.
+                restoreHeld(sp); // a second break in the same tick
+                ItemStack heldTool = toolStack(tool);
+                pendingHeldRestore.put(sp.getUUID(),
+                        new HeldSwap(heldTool, sp.getMainHandItem()));
+                sp.setItemInHand(InteractionHand.MAIN_HAND, heldTool);
+            }
             spendDurability(d, tool);
             d.onToolTriggered(tool);
             d.totalBlocks++;
@@ -587,7 +641,7 @@ public class RuntimeEvents {
         // Vanilla break progress per tick for a correct tool (+Efficiency).
         int eff = PieceItems.enchantLevel(tool, Enchantments.BLOCK_EFFICIENCY);
         float speed = tool.tier.mineSpeed + (eff > 0 ? eff * eff + 1 : 0);
-        m.progress += speed / hardness / 30.0f;
+        m.progress += speed * miningMultiplier(sp) / hardness / 30.0f;
         if (m.progress >= 1.0f) { finishMining(sp, m); return; }
         int stage = Math.min(9, (int) (m.progress * 10));
         sp.level().destroyBlockProgress(sp.getId(), m.pos, stage);
@@ -610,9 +664,11 @@ public class RuntimeEvents {
         ItemStack heldBefore = sp.getMainHandItem();
         if (tool != null) sp.setItemInHand(InteractionHand.MAIN_HAND, toolStack(tool));
         boolean destroyed;
+        autoBreakInProgress = true;
         try {
             destroyed = sp.gameMode.destroyBlock(m.pos);
         } finally {
+            autoBreakInProgress = false;
             sp.setItemInHand(InteractionHand.MAIN_HAND, heldBefore);
         }
         if (!destroyed) activeMining.remove(sp.getUUID());
@@ -725,6 +781,7 @@ public class RuntimeEvents {
     public void onPlayerTick(TickEvent.PlayerTickEvent e) {
         if (e.phase != TickEvent.Phase.END || !(e.player instanceof ServerPlayer sp)) return;
         if (sp instanceof net.minecraftforge.common.util.FakePlayer) return;
+        restoreHeld(sp); // before sweep: the temp tool must not be pouched
         BackpackData d = PlayerData.get(sp);
         d.tickCooldowns();
         if (pendingSave.remove(sp.getUUID())) PlayerData.save(sp);
@@ -753,7 +810,7 @@ public class RuntimeEvents {
                 if (!searched) { target = findTarget(sp, d); searched = true; }
                 if (target == null) break;
                 if (!target.isAlive()) { target = findTarget(sp, d); if (target == null) break; }
-                dirty |= swordHit(sp, d, sword, target);
+                dirty |= swordHit(sp, d, sword, target, false);
             }
         }
 
@@ -821,14 +878,29 @@ public class RuntimeEvents {
 
     /** One sword hit: damage, ~0.5s invulnerable cap, durability, cooldown, kill rewards. */
     /** @return true when a hit actually landed (state changed) */
-    private boolean swordHit(ServerPlayer sp, BackpackData d, Piece sword, LivingEntity target) {
+    private boolean swordHit(ServerPlayer sp, BackpackData d, Piece sword,
+            LivingEntity target, boolean manual) {
         long now = sp.level().getGameTime();
         SwordKey swordKey = new SwordKey(sp.getUUID(), target.getId());
         if (now < nextSwordHitTick.getOrDefault(swordKey, 0L)) return false;
         boolean wasAlive = target.isAlive();
-        int sharpness = PieceItems.enchantLevel(sword, Enchantments.SHARPNESS);
-        float damage = d.swordDamage(sword)
-                + (sharpness > 0 ? 1.0f + 0.5f * (sharpness - 1) : 0.0f);
+        // Vanilla enchantment/effect math: Sharpness, Smite/Bane vs mob
+        // type, Strength/Weakness, falling critical on manual swings
+        // (auto swords never crit -- the player is not swinging).
+        var strength = sp.getEffect(MobEffects.DAMAGE_BOOST);
+        var weakness = sp.getEffect(MobEffects.WEAKNESS);
+        boolean critical = manual && sp.fallDistance > 0.0f && !sp.onGround()
+                && !sp.onClimbable() && !sp.isInWater() && !sp.isPassenger()
+                && !sp.hasEffect(MobEffects.BLINDNESS) && !sp.isSprinting();
+        float damage = Core.swordHitDamage(d.swordDamage(sword),
+                PieceItems.enchantLevel(sword, Enchantments.SHARPNESS),
+                PieceItems.enchantLevel(sword, Enchantments.SMITE),
+                PieceItems.enchantLevel(sword, Enchantments.BANE_OF_ARTHROPODS),
+                target.getMobType() == net.minecraft.world.entity.MobType.UNDEAD,
+                target.getMobType() == net.minecraft.world.entity.MobType.ARTHROPOD,
+                strength == null ? -1 : strength.getAmplifier(),
+                weakness == null ? -1 : weakness.getAmplifier(),
+                critical);
         // Hold the sword for the hit so Looting applies to kill drops.
         ItemStack heldBefore = sp.getMainHandItem();
         sp.setItemInHand(InteractionHand.MAIN_HAND, toolStack(sword));
@@ -849,6 +921,13 @@ public class RuntimeEvents {
                     target.getZ(), 1, 0, 0, 0, 0);
         int fire = PieceItems.enchantLevel(sword, Enchantments.FIRE_ASPECT);
         if (fire > 0 && target.isAlive()) target.setSecondsOnFire(4 * fire);
+        // Knockback enchantment (vanilla applies it in Player.attack,
+        // which direct hurt() bypasses): 0.5 strength per level.
+        int knockback = PieceItems.enchantLevel(sword, Enchantments.KNOCKBACK);
+        if (knockback > 0 && target.isAlive()) {
+            double yaw = Math.toRadians(sp.getYRot());
+            target.knockback(0.5 * knockback, Math.sin(yaw), -Math.cos(yaw));
+        }
         // ~0.5s between sword hits on one target (video), enforced by
         // timestamp because vanilla invulnerableTime alone allows
         // full-damage hits every tick once capped at 10.
@@ -891,7 +970,7 @@ public class RuntimeEvents {
             }
         }
         if (best != null) {
-            swordHit(sp, d, best, target);
+            swordHit(sp, d, best, target, true);
             e.setCanceled(true);   // no extra vanilla fist damage
             ServerActions.syncAndSave(sp);
             return;
