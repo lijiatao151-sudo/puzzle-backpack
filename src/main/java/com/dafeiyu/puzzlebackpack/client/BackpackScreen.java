@@ -58,8 +58,13 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
         Piece p = heldPiece();
         if (p == null || p.cellCount() <= 1) return; // 1-cell: nothing to rotate
         // 2-cell pieces only have two orientations: toggle directly.
-        heldRotation = p.cellCount() == 2 ? (heldRotation + 1) & 1
+        int next = p.cellCount() == 2 ? (heldRotation + 1) & 1
                 : (heldRotation + 1) & 3;
+        // Keep the grabbed cell under the cursor across the rotation.
+        int[] off = Core.rotatedGrabOffset(p, heldRotation, next,
+                heldOffsetX, heldOffsetY);
+        heldOffsetX = off[0]; heldOffsetY = off[1];
+        heldRotation = next;
     }
 
     public BackpackScreen(BackpackMenu menu, Inventory inv, Component title) {
@@ -553,7 +558,14 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
         return null;
     }
 
+    private void clampTrayPage() {
+        int pages = Math.max(1, (data().trayPieces().size()
+                + UiLayout.TRAY_PER_PAGE - 1) / UiLayout.TRAY_PER_PAGE);
+        trayPage = Math.max(0, Math.min(pages - 1, trayPage));
+    }
+
     private Piece trayPieceAt(double mx, double my) {
+        clampTrayPage(); // tray may have shrunk since the last frame
         int tx = leftPos + UiLayout.TRAY_X, ty = topPos + UiLayout.TRAY_Y;
         if (mx < tx || mx >= tx + UiLayout.TRAY_ENTRY_W || my < ty) return null;
         int row = (int) ((my - ty) / UiLayout.TRAY_STEP);
@@ -608,16 +620,24 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
         // the pouch puts it back into the pouch.
         int pouchIdx = pouchSlotAt(mx, my);
         if (button == 0 && pouchIdx >= 0) {
-            if (heldPouchSlot >= 0) { clearHeld(); return true; }
+            if (heldPouchSlot == pouchIdx) { clearHeld(); return true; }
             if (heldPieceId >= 0) { returnHeld(); return true; }
             PouchSlot slot = d.pouch[pouchIdx];
             Piece preview = slot.empty() || hasShiftDown() ? null
                     : PieceItems.toPiece(slot.itemId, -1);
+            if (heldPouchSlot >= 0
+                    && (preview == null || preview.kind == PieceKind.PUZZLE))
+                return true; // keep holding; only switch to a draggable slot
             if (preview != null && preview.kind != PieceKind.PUZZLE) {
                 preview.tag = slot.tag == null ? "" : slot.tag;
                 if (preview.kind == PieceKind.MATERIAL) preview.count = slot.count;
                 if (slot.durability >= 0 && preview.isTool())
                     preview.durability = Math.min(preview.maxDurability, slot.durability);
+                // Preview must show the mode the server will restore.
+                try {
+                    if (slot.mode != null && !slot.mode.isEmpty())
+                        preview.mode = ToolMode.valueOf(slot.mode);
+                } catch (Exception ignored) { }
                 heldPouchSlot = pouchIdx;
                 heldPreview = preview;
                 heldRotation = 0; heldOffsetX = 0; heldOffsetY = 0;
@@ -643,22 +663,30 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
         Piece trayPiece = trayPieceAt(mx, my);
         if (trayPiece != null) {
             if (button == 1 && trayPiece.kind == PieceKind.PUZZLE) {
-                if (trayPiece.puzzleSize >= 2)
-                    ModNetwork.sendAction(new ActionPacket(Action.SPLIT_PUZZLE, trayPiece.id, 0, 0, 0));
-                else
+                if (trayPiece.puzzleSize < 2)
                     notice("screen.puzzlebackpack.hint_split_single");
+                else if (d.unlockedCount() >= Core.GRID_CELLS)
+                    notice("screen.puzzlebackpack.hint_split_full");
+                else
+                    ModNetwork.sendAction(new ActionPacket(Action.SPLIT_PUZZLE, trayPiece.id, 0, 0, 0));
             } else if (button == 1 && trayPiece.isTool()) {
                 ModNetwork.sendAction(new ActionPacket(Action.CYCLE_MODE, trayPiece.id, 0, 0, 0));
             } else if (altOrShift && button == 0 && !holding()) {
                 // Puzzle pieces only recycle on a full 54/54 board;
                 // intercept here instead of a silent server rejection.
                 if (trayPiece.kind == PieceKind.PUZZLE
-                        && d.unlockedCount() < Core.GRID_CELLS)
+                        && (d.unlockedCount() < Core.GRID_CELLS
+                                || trayPiece.effectivePuzzleShape() != PuzzleShape.DOMINO))
                     notice("screen.puzzlebackpack.hint_alt_puzzle");
                 else
                     ModNetwork.sendAction(new ActionPacket(Action.PIECE_TO_POUCH, trayPiece.id, 0, 0, 0));
-            } else if (!holding() && button == 0) {
+            } else if (button == 0 && (!holding()
+                    || (heldPieceId >= 0 && heldPieceId != trayPiece.id
+                            && data().byId(heldPieceId) != null
+                            && data().byId(heldPieceId).kind == PieceKind.PUZZLE))) {
+                // Pick up (or switch to) this tray puzzle piece.
                 heldPieceId = trayPiece.id;
+                heldPouchSlot = -1; heldPreview = null;
                 heldRotation = trayPiece.rotation;
                 heldOffsetX = 0; heldOffsetY = 0;
                 dragStartX = mx; dragStartY = my; dragging = false;
@@ -677,41 +705,7 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
         int[] cell = gridCellAt(mx, my);
         if (cell != null) {
             if (holding() && button == 0) {
-                Piece p = heldPiece();
-                if (heldPouchSlot >= 0 && p != null) {
-                    int tx = cell[0] - heldOffsetX, ty = cell[1] - heldOffsetY;
-                    if (d.canPlace(p, tx, ty, heldRotation) || materialMergeAt(p, tx, ty)) {
-                        ModNetwork.sendAction(new ActionPacket(Action.POUCH_TO_GRID,
-                                heldPouchSlot, tx, ty, heldRotation));
-                        clearHeld();
-                    }
-                    return true;
-                }
-                int tx = cell[0] - heldOffsetX, ty = cell[1] - heldOffsetY;
-                if (p != null && p.kind == PieceKind.PUZZLE) {
-                    // drag onto locked cells to unlock them
-                    if (d.canPlacePuzzle(p, tx, ty, heldRotation)) {
-                        ModNetwork.sendAction(new ActionPacket(Action.PLACE_PUZZLE,
-                                heldPieceId, tx, ty, heldRotation));
-                        clearHeld();
-                    }
-                } else if (p != null && d.canPlace(p, tx, ty, heldRotation)) {
-                    ModNetwork.sendAction(new ActionPacket(Action.MOVE_PIECE,
-                            heldPieceId, tx, ty, heldRotation));
-                    clearHeld();
-                } else if (p != null) {
-                    // Occupied: try swapping with the piece under the cursor.
-                    Piece other = gridPieceAt(cell[0], cell[1]);
-                    if (other != null && other.id != heldPieceId && !p.inGrid) {
-                        // Tray pieces cannot swap (core swaps grid pieces
-                        // only); keep holding instead of silently dropping.
-                        notice("screen.puzzlebackpack.hint_swap_pouch");
-                    } else if (other != null && other.id != heldPieceId) {
-                        ModNetwork.sendAction(new ActionPacket(Action.SWAP_PIECES,
-                                heldPieceId, heldRotation, other.id, 0));
-                        clearHeld();
-                    }
-                }
+                attemptDrop(cell);
                 return true;
             }
             Piece p = gridPieceAt(cell[0], cell[1]);
@@ -738,6 +732,59 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
         return super.mouseClicked(mx, my, button);
     }
 
+    /**
+     * Drop the held thing on a grid cell (click-to-place and
+     * hold-drag release share this). Returns true when an action was
+     * sent and the hand is empty; false keeps holding (a missed drop
+     * never loses the piece).
+     */
+    private boolean attemptDrop(int[] cell) {
+        BackpackData d = data();
+        Piece p = heldPiece();
+        if (p == null) return false;
+        int tx = cell[0] - heldOffsetX, ty = cell[1] - heldOffsetY;
+        if (heldPouchSlot >= 0) {
+            if (d.canPlace(p, tx, ty, heldRotation) || materialMergeAt(p, tx, ty)) {
+                ModNetwork.sendAction(new ActionPacket(Action.POUCH_TO_GRID,
+                        heldPouchSlot, tx, ty, heldRotation));
+                clearHeld();
+                return true;
+            }
+            if (gridPieceAt(cell[0], cell[1]) != null)
+                notice("screen.puzzlebackpack.hint_swap_pouch");
+            return false;
+        }
+        if (p.kind == PieceKind.PUZZLE) {
+            // drag onto locked cells to unlock them
+            if (d.canPlacePuzzle(p, tx, ty, heldRotation)) {
+                ModNetwork.sendAction(new ActionPacket(Action.PLACE_PUZZLE,
+                        heldPieceId, tx, ty, heldRotation));
+                clearHeld();
+                return true;
+            }
+            return false;
+        }
+        if (d.canPlace(p, tx, ty, heldRotation)) {
+            ModNetwork.sendAction(new ActionPacket(Action.MOVE_PIECE,
+                    heldPieceId, tx, ty, heldRotation));
+            clearHeld();
+            return true;
+        }
+        // Occupied: try swapping with the piece under the cursor.
+        Piece other = gridPieceAt(cell[0], cell[1]);
+        if (other != null && other.id != heldPieceId && !p.inGrid) {
+            // Tray/stranded pieces cannot swap (core swaps grid pieces
+            // only); keep holding instead of silently dropping.
+            notice("screen.puzzlebackpack.hint_swap_pouch");
+        } else if (other != null && other.id != heldPieceId) {
+            ModNetwork.sendAction(new ActionPacket(Action.SWAP_PIECES,
+                    heldPieceId, heldRotation, other.id, 0));
+            clearHeld();
+            return true;
+        }
+        return false;
+    }
+
     @Override
     public boolean mouseDragged(double mx, double my, int button, double dx, double dy) {
         if (button == 0 && holding()
@@ -752,26 +799,13 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
     public boolean mouseReleased(double mx, double my, int button) {
         if (button == 0 && dragging && holding()) {
             dragging = false;
-            BackpackData d = data();
             Piece p = heldPiece();
             int[] cell = gridCellAt(mx, my);
-            if (p != null && cell != null) {
-                int tx = cell[0] - heldOffsetX, ty = cell[1] - heldOffsetY;
-                if (p.kind == PieceKind.PUZZLE
-                        && d.canPlacePuzzle(p, tx, ty, heldRotation)) {
-                    ModNetwork.sendAction(new ActionPacket(Action.PLACE_PUZZLE,
-                            heldPieceId, tx, ty, heldRotation));
-                    clearHeld();
-                    return true;
-                }
-                if (p.kind != PieceKind.PUZZLE
-                        && d.canPlace(p, tx, ty, heldRotation)) {
-                    ModNetwork.sendAction(new ActionPacket(Action.MOVE_PIECE,
-                            heldPieceId, tx, ty, heldRotation));
-                    clearHeld();
-                    return true;
-                }
-            }
+            // Same drop logic as click-to-place: pouch drags must send
+            // POUCH_TO_GRID (this path used to send MOVE_PIECE with
+            // heldPieceId -1, so hold-dragging from the pouch never
+            // placed anything), material merges and swaps included.
+            if (p != null && cell != null && attemptDrop(cell)) return true;
             // Released over the pouch: grid piece goes back into the
             // pouch, pouch drag cancels. Over the tray: puzzle unholds.
             // Anywhere else it stays held so a missed drop never loses it.

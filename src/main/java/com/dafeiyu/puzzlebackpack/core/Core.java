@@ -333,6 +333,27 @@ public final class Core {
     }
 
     /**
+     * Grab offset after rotating a held piece: the cell under the
+     * cursor must stay under the cursor. Cell order is preserved by
+     * rotation, so the grabbed cell (matched by its old offset) maps
+     * to the same index in the new orientation. An offset that is not
+     * a real cell (corrupt / tray origin) falls back to the first cell.
+     * Without this, rotating a piece grabbed by a non-origin cell made
+     * it jump and dropped it offset from the cursor (自迭代第1批).
+     */
+    public static int[] rotatedGrabOffset(Piece piece, int oldRotation,
+            int newRotation, int offsetX, int offsetY) {
+        if (piece == null) return new int[]{0, 0};
+        List<int[]> before = piece.cellsAt(oldRotation);
+        List<int[]> after = piece.cellsAt(newRotation);
+        if (before.isEmpty() || after.isEmpty()) return new int[]{0, 0};
+        for (int i = 0; i < before.size() && i < after.size(); i++)
+            if (before.get(i)[0] == offsetX && before.get(i)[1] == offsetY)
+                return new int[]{after.get(i)[0], after.get(i)[1]};
+        return new int[]{after.get(0)[0], after.get(0)[1]};
+    }
+
+    /**
      * Cells one expansion card grants (0.9.0 user feedback: upgrades
      * gave too little). Base 4 cells, +1 from level 15, +1 from level
      * 30, capped by the cells still truly unlockable
@@ -777,6 +798,10 @@ public final class Core {
         public boolean splitPuzzle(int id) {
             Piece p = byId(id);
             if (p == null || p.kind != PieceKind.PUZZLE || p.inGrid) return false;
+            // Full board: no locked cell can ever take the parts, and
+            // splitting a recyclable DOMINO into SINGLEs would strand
+            // them forever (only a DOMINO maps back to the item).
+            if (unlockedCount() >= GRID_CELLS) return false;
             List<PuzzleShape> parts = switch (p.effectivePuzzleShape().cellCount) {
                 case 4 -> List.of(PuzzleShape.DOMINO, PuzzleShape.DOMINO);
                 case 3 -> List.of(PuzzleShape.DOMINO, PuzzleShape.SINGLE);
@@ -819,20 +844,38 @@ public final class Core {
          * contaminates an untagged stack). Different tags of the same
          * material sit as separate pieces.
          */
+        /** Grid material piece a merge would land on, or null. */
+        public Piece materialMergeTarget(Material material, String tag) {
+            if (material == null || material == Material.NONE) return null;
+            String wantTag = tag == null ? "" : tag;
+            for (Piece p : pieces)
+                if (p.inGrid && p.kind == PieceKind.MATERIAL && p.material == material
+                        && wantTag.equals(p.tag == null ? "" : p.tag))
+                    return p; // coal and charcoal are one material gain
+            return null;
+        }
+
+        /**
+         * Merge up to {@code count} into the grid material piece,
+         * capped at 999999; returns how many actually merged so the
+         * caller keeps the remainder instead of silently losing the
+         * overflow past the cap (自迭代第1批).
+         */
+        public int mergeMaterialCount(Material material, String itemId, int count, String tag) {
+            if (count <= 0) return 0;
+            Piece p = materialMergeTarget(material, tag);
+            if (p == null) return 0;
+            int put = (int) Math.min(count, Math.max(0L, 999999L - p.count));
+            p.count += put;
+            return put;
+        }
+
         public Piece addMaterialCount(Material material, String itemId, int count, String tag) {
             if (count <= 0 || material == null || material == Material.NONE) return null;
-            String wantTag = tag == null ? "" : tag;
-            for (Piece p : pieces) {
-                if (p.inGrid && p.kind == PieceKind.MATERIAL && p.material == material
-                        && wantTag.equals(p.tag == null ? "" : p.tag)) {
-                    // Coal and charcoal are one material gain; merge them.
-                    p.count = (int) Math.min(999999L, (long) p.count + count);
-                    return p;
-                }
-            }
-            // No grid piece to merge into: material stays in the pouch
-            // until dragged into the grid (tray is puzzle-only).
-            return null;
+            Piece p = materialMergeTarget(material, tag);
+            if (p == null) return null; // stays in pouch until dragged in
+            mergeMaterialCount(material, itemId, count, tag);
+            return p;
         }
 
         // ---------- XP: only absorbed XP orbs, 1:1, rising thresholds ----------
@@ -956,18 +999,22 @@ public final class Core {
                 case 5 -> List.of(
                         List.of(PuzzleShape.T4, PuzzleShape.SINGLE),
                         List.of(PuzzleShape.O4, PuzzleShape.SINGLE),
+                        List.of(PuzzleShape.L4, PuzzleShape.SINGLE),
                         List.of(PuzzleShape.L3, PuzzleShape.DOMINO),
                         List.of(PuzzleShape.I3, PuzzleShape.DOMINO));
                 case 6 -> List.of(
                         List.of(PuzzleShape.T4, PuzzleShape.DOMINO),
                         List.of(PuzzleShape.O4, PuzzleShape.DOMINO),
+                        List.of(PuzzleShape.L4, PuzzleShape.DOMINO),
                         List.of(PuzzleShape.L3, PuzzleShape.L3),
-                        List.of(PuzzleShape.L3, PuzzleShape.I3));
+                        List.of(PuzzleShape.L3, PuzzleShape.I3),
+                        List.of(PuzzleShape.I3, PuzzleShape.I3));
                 case 7 -> List.of(
                         List.of(PuzzleShape.T4, PuzzleShape.L3),
                         List.of(PuzzleShape.O4, PuzzleShape.L3),
                         List.of(PuzzleShape.T4, PuzzleShape.I3),
-                        List.of(PuzzleShape.L4, PuzzleShape.L3));
+                        List.of(PuzzleShape.L4, PuzzleShape.L3),
+                        List.of(PuzzleShape.L4, PuzzleShape.I3));
                 default -> List.of();
             };
         }
@@ -1015,10 +1062,11 @@ public final class Core {
          */
         private void grantBonus(Material material, String itemId, int count) {
             if (count <= 0) return;
-            // addMaterialCount merges the whole count into the grid
-            // piece (non-null) or does nothing (null, no grid piece).
-            if (addMaterialCount(material, itemId, count) != null) return;
-            int left = pouchAdd(itemId, count, 64);
+            // Merge what fits under the 999999 cap; the rest still
+            // goes to the pouch / stranded piece, never silently lost.
+            int merged = mergeMaterialCount(material, itemId, count, "");
+            if (merged >= count) return;
+            int left = pouchAdd(itemId, count - merged, 64);
             if (left > 0) {
                 Piece p = add(PieceKind.MATERIAL, false, -1, -1, 0);
                 p.material = material;

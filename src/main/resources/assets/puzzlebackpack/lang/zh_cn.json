@@ -1,6 +1,6 @@
 {
   "card.puzzlebackpack.backpack": "背包扩展",
-  "card.puzzlebackpack.backpack.desc": "获得多块不同形状的拼图块进托盘，总格数随等级提升（共3-6格），拖到网格解锁",
+  "card.puzzlebackpack.backpack.desc": "获得多块不同形状的拼图块进托盘，总格数随等级提升（共4-6格，剩尾格时一次给满），拖到未解锁格解锁",
   "card.puzzlebackpack.backpack.short": "多块拼图 · 拖放解锁",
   "card.puzzlebackpack.blade": "利刃",
   "card.puzzlebackpack.blade.desc": "剑伤害 +2，可叠加（新卡）；附带：铁锭×4",
@@ -77,7 +77,8 @@
   "screen.puzzlebackpack.drag_hint": "拖收纳袋物品→网格",
   "screen.puzzlebackpack.grid_title": "拼图背包 已解锁 %s/%s",
   "screen.puzzlebackpack.hint": "%s旋转 右键模式 Alt移拼图",
-  "screen.puzzlebackpack.hint_alt_puzzle": "拼图块不能回收：拖到未解锁格解锁（满54/54后可Alt回收）",
+  "screen.puzzlebackpack.hint_alt_puzzle": "拼图块不能回收：拖到未解锁格解锁（满54/54后仅双格块可Alt回收）",
+  "screen.puzzlebackpack.hint_split_full": "网格已满54/54：拼图块不用再拆，双格块可Alt回收",
   "screen.puzzlebackpack.hint_split_single": "1格拼图不能再拆",
   "screen.puzzlebackpack.hint_swap_pouch": "不能直接交换：找空格放，或先放回收纳袋",
   "screen.puzzlebackpack.offhand": "副手·右键使用",

@@ -382,12 +382,30 @@ public final class DataNbt {
             // 1-cell puzzle piece stays empty: it may be a split half,
             // and recycling it would duplicate puzzle pieces).
             if (p.itemId.isEmpty()) {
+                // Canonical source item for every kind that has one:
+                // without it Alt-to-pouch refuses forever and tray
+                // migration used to delete stranded legacy pieces.
+                // Tools rebuild from tier+kind (durability is kept on
+                // the piece); only a DOMINO puzzle maps to the item.
                 p.itemId = switch (p.kind) {
                     case GEAR -> "puzzlebackpack:gear";
                     case HOURGLASS -> "puzzlebackpack:hourglass";
                     case MIRROR -> "puzzlebackpack:mirror_shard";
-                    case PUZZLE -> p.puzzleSize >= 2 ? "puzzlebackpack:puzzle_piece" : "";
-                    default -> "";
+                    case PUZZLE -> p.puzzleSize == 2 ? "puzzlebackpack:puzzle_piece" : "";
+                    case FOOD -> "minecraft:bread";
+                    case MATERIAL -> switch (p.material) {
+                        case COAL -> "minecraft:coal";
+                        case REDSTONE -> "minecraft:redstone";
+                        case IRON -> "minecraft:iron_ingot";
+                        case BONE -> "minecraft:bone";
+                        case NONE -> "";
+                    };
+                    case SWORD, AXE, PICKAXE, SHOVEL -> "minecraft:"
+                            + switch (p.tier) {
+                                case WOOD -> "wooden"; case GOLD -> "golden";
+                                case STONE -> "stone"; case IRON -> "iron";
+                                case DIAMOND -> "diamond"; case NETHERITE -> "netherite";
+                            } + "_" + p.kind.name().toLowerCase(java.util.Locale.ROOT);
                 };
             }
             p.tag = readTag(pt.getString("Tag"), "piece");

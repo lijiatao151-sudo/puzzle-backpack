@@ -428,4 +428,52 @@ class DataNbtTest {
             assertEquals(want.cellCount, d.pieces.get(i).puzzleSize, "case " + i);
         }
     }
+
+    @Test void legacyPiecesWithoutItemIdGetCanonicalSource() {
+        // Old saves: no Item key. Every kind must regain a source item
+        // so Alt-to-pouch / tray migration never strand or delete it;
+        // only a DOMINO puzzle maps back to the puzzle item.
+        CompoundTag t = new CompoundTag();
+        t.putInt("Version", 3);
+        t.putBoolean("Initialized", true);
+        t.putLong("UnlockedMask", (1L << 15) - 1);
+        ListTag pieces = new ListTag();
+        String[][] cases = {
+                {"SWORD", "DIAMOND", "", "minecraft:diamond_sword"},
+                {"AXE", "GOLD", "", "minecraft:golden_axe"},
+                {"PICKAXE", "WOOD", "", "minecraft:wooden_pickaxe"},
+                {"SHOVEL", "NETHERITE", "", "minecraft:netherite_shovel"},
+                {"FOOD", "WOOD", "", "minecraft:bread"},
+                {"MATERIAL", "WOOD", "IRON", "minecraft:iron_ingot"},
+                {"MATERIAL", "WOOD", "NONE", ""},
+                {"GEAR", "WOOD", "", "puzzlebackpack:gear"},
+        };
+        int id = 1;
+        for (String[] c : cases) {
+            CompoundTag pt = new CompoundTag();
+            pt.putInt("Id", id++);
+            pt.putString("Kind", c[0]);
+            pt.putString("Tier", c[1]);
+            if (!c[2].isEmpty()) pt.putString("Material", c[2]);
+            pieces.add(pt);
+        }
+        for (PuzzleShape shape : new PuzzleShape[]{
+                PuzzleShape.SINGLE, PuzzleShape.DOMINO, PuzzleShape.T4}) {
+            CompoundTag pt = new CompoundTag();
+            pt.putInt("Id", id++);
+            pt.putString("Kind", "PUZZLE");
+            pt.putString("PuzzleShape", shape.name());
+            pieces.add(pt);
+        }
+        t.put("Pieces", pieces);
+        BackpackData d = DataNbt.read(t);
+        assertEquals(cases.length + 3, d.pieces.size());
+        for (int i = 0; i < cases.length; i++)
+            assertEquals(cases[i][3], d.pieces.get(i).itemId, cases[i][0]);
+        assertEquals("", d.pieces.get(cases.length).itemId, "SINGLE: no recycle item");
+        assertEquals("puzzlebackpack:puzzle_piece",
+                d.pieces.get(cases.length + 1).itemId, "DOMINO maps to the item");
+        assertEquals("", d.pieces.get(cases.length + 2).itemId,
+                "T4 must not collapse into a 2-cell item");
+    }
 }

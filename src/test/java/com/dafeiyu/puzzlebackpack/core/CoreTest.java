@@ -1366,4 +1366,88 @@ class CoreTest {
         assertEquals(1f, Core.miningProgress(20, 16), 1e-6);
         assertEquals(0f, Core.miningProgress(-5, 16), 1e-6);
     }
+
+    @Test void rotatedGrabOffsetKeepsGrabbedCellUnderCursor() {
+        // Every piece kind / puzzle shape, every rotation step, every
+        // grabbed cell: the offset maps to the same cell index in the
+        // new orientation (自迭代第1批: rotate-while-dragging jump).
+        java.util.List<Piece> pieces = new java.util.ArrayList<>();
+        for (PieceKind k : PieceKind.values()) {
+            if (k == PieceKind.PUZZLE) continue;
+            pieces.add(new Piece(1, k));
+        }
+        for (PuzzleShape shape : PuzzleShape.values()) {
+            Piece pz = new Piece(1, PieceKind.PUZZLE);
+            pz.setPuzzleShape(shape);
+            pieces.add(pz);
+        }
+        for (Piece piece : pieces)
+            for (int oldRot = 0; oldRot < 4; oldRot++)
+                for (int step = 1; step < 4; step++) {
+                    int newRot = (oldRot + step) & 3;
+                    List<int[]> before = piece.cellsAt(oldRot);
+                    List<int[]> after = piece.cellsAt(newRot);
+                    for (int i = 0; i < before.size(); i++) {
+                        int[] off = Core.rotatedGrabOffset(piece, oldRot, newRot,
+                                before.get(i)[0], before.get(i)[1]);
+                        assertEquals(after.get(i)[0], off[0],
+                                piece.kind + " rot " + oldRot + "->" + newRot + " cell " + i);
+                        assertEquals(after.get(i)[1], off[1]);
+                    }
+                }
+        assertArrayEquals(new int[]{0, 0},
+                Core.rotatedGrabOffset(null, 0, 1, 3, 3));
+    }
+
+    @Test void mergeMaterialCountPartialAtCapKeepsRemainder() {
+        BackpackData d = BackpackData.createStarter(1);
+        Piece coal = new Piece(d.allocPieceId(), PieceKind.MATERIAL);
+        coal.material = Material.COAL; coal.count = 999990;
+        coal.inGrid = true; coal.x = 6; coal.y = 2; coal.itemId = "minecraft:coal";
+        d.pieces.add(coal);
+        assertEquals(9, d.mergeMaterialCount(Material.COAL, "minecraft:coal", 64, ""),
+                "only what fits under the cap merges");
+        assertEquals(999999, coal.count);
+        assertEquals(0, d.mergeMaterialCount(Material.COAL, "minecraft:coal", 64, ""));
+        assertEquals(0, d.mergeMaterialCount(Material.IRON, "minecraft:iron_ingot", 4, ""),
+                "no grid piece: nothing merges");
+        // Bonus material past the cap falls through to the pouch.
+        BackpackData e = BackpackData.createStarter(1);
+        Piece iron = new Piece(e.allocPieceId(), PieceKind.MATERIAL);
+        iron.material = Material.IRON; iron.count = 999999;
+        iron.inGrid = true; iron.x = 6; iron.y = 2; iron.itemId = "minecraft:iron_ingot";
+        e.pieces.add(iron);
+        int pouchIronBefore = e.pouchCount("minecraft:iron_ingot");
+        assertTrue(pick(e, UpgradeCard.BLADE)); // + iron x4 bonus
+        assertEquals(999999, iron.count);
+        assertEquals(pouchIronBefore + 4, e.pouchCount("minecraft:iron_ingot"),
+                "capped bonus goes to the pouch, not silently lost");
+    }
+
+    @Test void splitPuzzleRefusedOnFullBoard() {
+        BackpackData d = BackpackData.createStarter(1);
+        d.unlockFirstCells(54);
+        Piece domino = new Piece(d.allocPieceId(), PieceKind.PUZZLE);
+        domino.setPuzzleShape(PuzzleShape.DOMINO);
+        d.pieces.add(domino);
+        assertFalse(d.splitPuzzle(domino.id),
+                "full board: splitting would strand unrecyclable singles");
+        assertEquals(PuzzleShape.DOMINO, domino.puzzleShape);
+        assertEquals(1, d.trayPuzzlePieces().size());
+    }
+
+    @Test void expansionDecompositionsIncludeL4AtFiveAndSix() {
+        java.util.Set<PuzzleShape> atFive = new java.util.HashSet<>();
+        java.util.Set<PuzzleShape> atSix = new java.util.HashSet<>();
+        for (long seed = 0; seed < 400; seed++) {
+            BackpackData d = BackpackData.createStarter(seed);
+            d.level = 15;
+            for (Piece p : d.grantExpansionPieces()) atFive.add(p.puzzleShape);
+            BackpackData e = BackpackData.createStarter(seed);
+            e.level = 30;
+            for (Piece p : e.grantExpansionPieces()) atSix.add(p.puzzleShape);
+        }
+        assertTrue(atFive.contains(PuzzleShape.L4), "L4 appears at 5 cells: " + atFive);
+        assertTrue(atSix.contains(PuzzleShape.L4), "L4 appears at 6 cells: " + atSix);
+    }
 }

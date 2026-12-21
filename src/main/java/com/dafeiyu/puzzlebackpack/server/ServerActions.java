@@ -335,7 +335,12 @@ public final class ServerActions {
         // would otherwise strand in the tray forever.
         if (piece == null) return false; // grid pieces drag back too
         if (piece.kind == PieceKind.PUZZLE
-                && d.unlockedCount() < Core.GRID_CELLS) return false;
+                && (d.unlockedCount() < Core.GRID_CELLS
+                        // The item re-enters the tray as a DOMINO, so
+                        // recycling any other shape would dupe cells
+                        // (SINGLE -> 2) or lose them (T4 -> 2).
+                        || piece.effectivePuzzleShape() != PuzzleShape.DOMINO))
+            return false;
         String itemId = piece.itemId;
         // No source item recorded (or it no longer exists): refuse.
         // Falling back to the kind's icon would conjure an item from
@@ -391,8 +396,12 @@ public final class ServerActions {
                 if (gp.kind == PieceKind.MATERIAL && gp.material == piece.material
                         && gp.x == x && gp.y == y
                         && piece.tag.equals(gp.tag == null ? "" : gp.tag)) {
-                    gp.count = (int) Math.min(999999L, (long) gp.count + slot.count);
-                    slot.clear();
+                    int put = (int) Math.min(slot.count,
+                            Math.max(0L, 999999L - gp.count));
+                    if (put <= 0) return false; // at cap: keep the slot
+                    gp.count += put;
+                    slot.count -= put; // remainder stays, never lost
+                    if (slot.count <= 0) slot.clear();
                     return true;
                 }
             }
@@ -425,11 +434,12 @@ public final class ServerActions {
             if (left == null) continue;
             int count = left.kind == PieceKind.MATERIAL ? Math.max(1, left.count) : 1;
             ItemStack stack = PieceItems.stackOf(left.itemId, count, left.tag);
-            if (!stack.isEmpty()) {
-                if (left.isTool() && stack.isDamageableItem())
-                    stack.setDamageValue(Math.max(0, stack.getMaxDamage() - left.durability));
-                routeStack(player, stack); // pouch first, overflow at feet
-            }
+            // No source item / unknown id: keep the piece rather than
+            // silently deleting it (invisible stranded, retried later).
+            if (stack.isEmpty()) continue;
+            if (left.isTool() && stack.isDamageableItem())
+                stack.setDamageValue(Math.max(0, stack.getMaxDamage() - left.durability));
+            routeStack(player, stack); // pouch first, overflow at feet
             d.pieces.remove(left);
         }
     }
@@ -492,9 +502,12 @@ public final class ServerActions {
             if (piece.kind == PieceKind.MATERIAL) {
                 // Click merges into an existing grid material piece;
                 // otherwise drag it into the grid (POUCH_TO_GRID).
-                if (d.addMaterialCount(piece.material, itemId, slot.count,
-                        slot.tag == null ? "" : slot.tag) == null) return false;
-                slot.clear();
+                // Only what fits under the cap leaves the slot.
+                int merged = d.mergeMaterialCount(piece.material, itemId,
+                        slot.count, slot.tag == null ? "" : slot.tag);
+                if (merged <= 0) return false;
+                slot.count -= merged;
+                if (slot.count <= 0) slot.clear();
                 return true;
             }
             // Tools/food/gear/mirror/hourglass: drag pouch -> grid.
