@@ -1,4 +1,4 @@
-# 拼图背包 Puzzle Backpack 0.6.0
+# 拼图背包 Puzzle Backpack 0.7.0
 
 Minecraft **1.20.1 + Forge 47.4.32**（47.4.x 均可），Java 17。
 还原 B站 BV1V4UEz7ELS《当我的世界需要「背包管理」才能生存？！》的拼图背包玩法，逐帧对照视频修正。
@@ -45,7 +45,7 @@ Minecraft **1.20.1 + Forge 47.4.32**（47.4.x 均可），Java 17。
 gradlew build
 ```
 
-jar 在 `build/libs/puzzlebackpack-0.6.0.jar`，放进 mods 文件夹（服务端与客户端都要放）。测试：`gradlew test`（82 个单元测试：CoreTest 57 + DataNbtTest 13 + ServerLogicTest 6 + UiLayoutTest 6，实际数量以运行输出为准）。
+jar 在 `build/libs/puzzlebackpack-0.7.0.jar`，放进 mods 文件夹（服务端与客户端都要放）。测试：`gradlew test`（104 个单元测试：CoreTest 69 + DataNbtTest 19 + ServerLogicTest 9 + UiLayoutTest 7，实际数量以运行输出为准）。
 注：作者当前环境 Java 联网受限，jar 由 curl 预下载依赖 + 手动流水线构建（缓存目录 manual-build/ 不入库）。
 
 ## 已知限制
