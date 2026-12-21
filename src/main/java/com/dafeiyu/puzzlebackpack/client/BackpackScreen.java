@@ -52,7 +52,7 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
      *  the slot, not in the tag, so a plain stack showed every pouch
      *  tool/armour as brand new (no wear bar, no tooltip line). */
     private static ItemStack pouchStack(PouchSlot s) {
-        ItemStack stack = pouchStack(s);
+        ItemStack stack = PieceItems.stackOf(s.itemId, s.count, s.tag);
         if (!stack.isEmpty() && stack.isDamageableItem())
             stack.setDamageValue(Core.displayDamage(
                     stack.getMaxDamage(), s.durability));

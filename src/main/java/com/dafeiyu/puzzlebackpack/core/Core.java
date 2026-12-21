@@ -746,6 +746,57 @@ public final class Core {
         public void clear() { itemId = ""; count = 0; durability = -1; tag = ""; mode = ""; }
     }
 
+    /**
+     * Tracks left-click STARTs the mod took over (cancelled) so the
+     * client's later ABORT_DESTROY_BLOCK for the same player+pos can be
+     * cancelled too. Without this, vanilla's destroyPos stays (0,0,0)
+     * and the server logs "Mismatch in destroy block pos" on every
+     * mouse release after an AUTO dig (0.10.1 hotfix). This must NOT
+     * key off the active-mining table: a finished dig and the
+     * cooldown-queued path both leave no mining entry by the time the
+     * ABORT arrives. One entry per player (a new taken START replaces
+     * the old); entries expire so a lost ABORT cannot pin state.
+     * Pure logic (packed pos key + tick) for headless tests.
+     */
+    public static final class TakenStarts {
+        /** 10 minutes: far longer than any dig + mouse hold. */
+        public static final long TTL_TICKS = 20L * 60 * 10;
+        private record Entry(long posKey, long expireTick) {}
+        private final Map<UUID, Entry> taken = new HashMap<>();
+
+        /** Record a START we cancelled for this player at this pos. */
+        public void take(UUID player, long posKey, long nowTick) {
+            if (player != null)
+                taken.put(player, new Entry(posKey, nowTick + TTL_TICKS));
+        }
+
+        /**
+         * An ABORT/STOP arrived: true (and entry consumed) only when it
+         * matches a taken START for the same player+pos and has not
+         * expired. Anything else is vanilla's business, untouched.
+         */
+        public boolean consumeAbort(UUID player, long posKey, long nowTick) {
+            if (player == null) return false;
+            Entry e = taken.get(player);
+            if (e == null) return false;
+            if (nowTick > e.expireTick()) { taken.remove(player); return false; }
+            if (e.posKey() != posKey) return false;
+            taken.remove(player);
+            return true;
+        }
+
+        public void clear(UUID player) {
+            if (player != null) taken.remove(player);
+        }
+
+        /** Drop expired entries (called opportunistically). */
+        public void purge(long nowTick) {
+            taken.values().removeIf(e -> nowTick > e.expireTick());
+        }
+
+        public int size() { return taken.size(); }
+    }
+
     public static final class BackpackData {
         public boolean initialized = false;
         public int level = 1;

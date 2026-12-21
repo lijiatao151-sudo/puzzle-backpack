@@ -204,4 +204,68 @@ class ServerLogicTest {
         assertEquals(40, d.xpForNextLevel());
         assertEquals(2, d.pendingUpgrades);
     }
+
+    @Test void takenStartAbortCancelsOnlyMatchingPlayerAndPos() {
+        // 0.10.1 P1: ABORT after a taken-over START must cancel (no
+        // vanilla "Mismatch in destroy block pos" spam), but only for
+        // the exact player+pos recorded -- and only once.
+        Core.TakenStarts taken = new Core.TakenStarts();
+        java.util.UUID a = java.util.UUID.randomUUID();
+        java.util.UUID b = java.util.UUID.randomUUID();
+        long pos = 123456789L;
+        assertFalse(taken.consumeAbort(a, pos, 100)); // nothing taken
+        taken.take(a, pos, 100);
+        assertFalse(taken.consumeAbort(b, pos, 110));       // other player
+        assertFalse(taken.consumeAbort(a, pos + 1, 110));   // other pos
+        assertTrue(taken.consumeAbort(a, pos, 120));        // the match
+        assertFalse(taken.consumeAbort(a, pos, 130));       // consumed
+        assertEquals(0, taken.size());
+    }
+
+    @Test void takenStartSurvivesDigFinishAndQueuedPath() {
+        // The table is independent of activeMining: a dig that already
+        // finished (mining entry deleted) and the cooldown-queued path
+        // (never had a mining entry) both still cancel their ABORT.
+        Core.TakenStarts taken = new Core.TakenStarts();
+        java.util.UUID a = java.util.UUID.randomUUID();
+        taken.take(a, 42L, 0);
+        // ...dig runs and finishes, mining table entry long gone...
+        assertTrue(taken.consumeAbort(a, 42L, 20 * 30));
+        taken.take(a, 43L, 1000); // queued while tool cools down
+        assertTrue(taken.consumeAbort(a, 43L, 1005));
+    }
+
+    @Test void takenStartExpiresAndClears() {
+        Core.TakenStarts taken = new Core.TakenStarts();
+        java.util.UUID a = java.util.UUID.randomUUID();
+        taken.take(a, 7L, 0);
+        assertFalse(taken.consumeAbort(a, 7L, Core.TakenStarts.TTL_TICKS + 1));
+        assertEquals(0, taken.size()); // expired entry dropped
+        taken.take(a, 8L, 0);
+        taken.clear(a); // logout / dimension / respawn
+        assertFalse(taken.consumeAbort(a, 8L, 10));
+        taken.take(a, 9L, 0);
+        taken.purge(Core.TakenStarts.TTL_TICKS + 1);
+        assertEquals(0, taken.size());
+    }
+
+    @Test void pouchStackDoesNotRecurseIntoItself() throws Exception {
+        // 0.10.1 P0 regression: pouchStack(PouchSlot) called itself as
+        // its first line -> StackOverflowError on pressing E. The 163
+        // tests never rendered the screen, so pin the source directly:
+        // the method body must build via PieceItems.stackOf and must
+        // not contain a pouchStack( call.
+        java.nio.file.Path src = java.nio.file.Path.of(
+                "src/main/java/com/dafeiyu/puzzlebackpack/client/BackpackScreen.java");
+        assertTrue(java.nio.file.Files.exists(src),
+                "run tests from the project root");
+        String code = java.nio.file.Files.readString(src);
+        int start = code.indexOf("ItemStack pouchStack(PouchSlot s) {");
+        assertTrue(start >= 0, "pouchStack method not found");
+        int end = code.indexOf("\n    }", start);
+        String body = code.substring(start, end);
+        assertTrue(body.contains(
+                "PieceItems.stackOf(s.itemId, s.count, s.tag)"), body);
+        assertFalse(body.contains("= pouchStack("), body);
+    }
 }

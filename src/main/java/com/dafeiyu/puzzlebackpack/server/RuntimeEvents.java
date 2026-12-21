@@ -272,6 +272,7 @@ public class RuntimeEvents {
      *  cooldowns and in-flight pending hits (logout / clone / respawn /
      *  dimension change all funnel through here). */
     private void clearPlayerTransient(ServerPlayer sp) {
+        takenStarts.clear(sp.getUUID());
         pendingMine.remove(sp.getUUID());
         lastBreak.removeIf(lb -> lb.player.equals(sp.getUUID()));
         nextSwordHitTick.keySet().removeIf(k -> k.attacker().equals(sp.getUUID()));
@@ -620,6 +621,12 @@ public class RuntimeEvents {
         }
     }
     private final Map<UUID, Mining> activeMining = new HashMap<>();
+    /** STARTs we cancelled, by player+pos, so the matching client
+     *  ABORT can be cancelled instead of spamming vanilla's
+     *  "Mismatch in destroy block pos" warning (0.10.1). Deliberately
+     *  separate from activeMining: finished digs and the queued path
+     *  leave no mining entry when the ABORT arrives. */
+    private final Core.TakenStarts takenStarts = new Core.TakenStarts();
     /** Clicked while the AUTO tool was on cooldown: dig when ready. */
     private record PendingMine(BlockPos pos, PieceKind kind, long expireTick) {}
     private final Map<UUID, PendingMine> pendingMine = new HashMap<>();
@@ -656,9 +663,21 @@ public class RuntimeEvents {
     public void onLeftClickBlock(PlayerInteractEvent.LeftClickBlock e) {
         if (!(e.getEntity() instanceof ServerPlayer sp) || fake(sp) || sp.isCreative()
                 || sp.isSpectator() || !sp.isAlive()) return;
+        // The client still sends ABORT_DESTROY_BLOCK on mouse release
+        // for a START we cancelled; vanilla never recorded that pos
+        // (destroyPos stays 0,0,0) and logs "Mismatch in destroy
+        // block pos" every time. Cancel only ABORT/STOPs that match
+        // a START we actually took over (player+pos table, not
+        // activeMining -- finished/queued digs have no mining entry
+        // left by then). Everything else stays vanilla's.
+        if (e.getAction() != PlayerInteractEvent.LeftClickBlock.Action.START) {
+            if (takenStarts.consumeAbort(sp.getUUID(), e.getPos().asLong(),
+                    sp.level().getGameTime()))
+                e.setCanceled(true);
+            return;
+        }
         // Click once to send the tool; it keeps digging until done,
         // out of reach, or a new click retargets it (video style).
-        if (e.getAction() != PlayerInteractEvent.LeftClickBlock.Action.START) return;
         BlockPos pos = e.getPos();
         BlockState state = sp.level().getBlockState(pos);
         PieceKind kind = requiredKind(state, PlayerData.get(sp));
@@ -672,7 +691,10 @@ public class RuntimeEvents {
         if (!lookingAt(sp, pos)) return;
         // Re-clicking the block already being dug keeps its progress.
         Mining current = activeMining.get(sp.getUUID());
-        if (current != null && current.pos.equals(pos)) { e.setCanceled(true); return; }
+        if (current != null && current.pos.equals(pos)) {
+            takenStarts.take(sp.getUUID(), pos.asLong(), sp.level().getGameTime());
+            e.setCanceled(true); return;
+        }
         BackpackData d = PlayerData.get(sp);
         Piece tool = readyAutoTool(sp, d, kind, neededTier(state));
         if (tool == null) {
@@ -696,6 +718,8 @@ public class RuntimeEvents {
                 pendingMine.put(sp.getUUID(), new PendingMine(pos, kind,
                         sp.level().getGameTime() + 100));
                 digNotice(sp, "message.puzzlebackpack.tool_cooling");
+                takenStarts.take(sp.getUUID(), pos.asLong(),
+                        sp.level().getGameTime());
                 e.setCanceled(true);
             } else {
                 pendingMine.remove(sp.getUUID());
@@ -721,6 +745,7 @@ public class RuntimeEvents {
         pendingMine.remove(sp.getUUID()); // new target replaces any queued dig
         cancelMining(sp); // clear any previous target's crack stage
         startMining(sp, pos, kind, tool, state);
+        takenStarts.take(sp.getUUID(), pos.asLong(), sp.level().getGameTime());
         e.setCanceled(true); // the flying tool digs, not the hand
     }
 
@@ -764,6 +789,7 @@ public class RuntimeEvents {
 
     /** Advance AUTO mining one tick; called from the player tick. */
     private void tickMining(ServerPlayer sp, BackpackData d, long time) {
+        if ((time & 0xFF) == 0) takenStarts.purge(time); // lost-ABORT sweep
         Mining m = activeMining.get(sp.getUUID());
         if (m == null) {
             PendingMine pending = pendingMine.get(sp.getUUID());
