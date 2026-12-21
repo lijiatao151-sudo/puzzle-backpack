@@ -106,13 +106,26 @@ public final class ClientSetup {
                         ItemStack stack = PieceItems.stackOf(d.buildingItemId, d.buildingCount, d.buildingTag);
                         g.renderItem(stack, 6, screenH - 24);
                         g.renderItemDecorations(mc.font, stack, 6, screenH - 24);
-                        g.drawString(mc.font, Component.translatable("hud.puzzlebackpack.building_short",
+                        drawFit(mc, g, Component.translatable("hud.puzzlebackpack.building_short",
                                         KEY_BUILDING.getTranslatedKeyMessage().getString()),
-                                26, screenH - 19, 0xFFFFFFFF, true);
+                                26, screenH - 19, 120, 0xFFFFFFFF);
                     }
 
                     drawCooldownPanel(mc, g, d, screenW, screenH);
                 });
+    }
+
+    /** HUD text scaled down when it would overflow its box (long locales). */
+    private static void drawFit(Minecraft mc, net.minecraft.client.gui.GuiGraphics g,
+                                Component text, int x, int y, int maxW, int color) {
+        int tw = mc.font.width(text);
+        if (tw <= maxW) { g.drawString(mc.font, text, x, y, color, true); return; }
+        float scale = (float) maxW / tw;
+        g.pose().pushPose();
+        g.pose().translate(x, y, 0);
+        g.pose().scale(scale, scale, 1.0f);
+        g.drawString(mc.font, text, 0, 0, color, true);
+        g.pose().popPose();
     }
 
     /** Dark translucent bottom-right panel (video HUD). */
@@ -133,18 +146,18 @@ public final class ClientSetup {
 
         int cy = y + 3;
         if (d.pendingUpgrades > 0) {
-            g.drawString(mc.font, Component.translatable("hud.puzzlebackpack.pending_short",
+            drawFit(mc, g, Component.translatable("hud.puzzlebackpack.pending_short",
                     KEY_UPGRADE.getTranslatedKeyMessage().getString(),
-                    d.pendingUpgrades), x + 6, cy, 0xFFFFD54F, true);
+                    d.pendingUpgrades), x + 6, cy, w - 12, 0xFFFFD54F);
             cy += 12;
         }
-        g.drawString(mc.font, Component.translatable("hud.puzzlebackpack.loop_speed",
-                d.speedBonusPercent), x + 6, cy, 0xFFFFFFFF, true);
+        drawFit(mc, g, Component.translatable("hud.puzzlebackpack.loop_speed",
+                d.speedBonusPercent), x + 6, cy, w - 12, 0xFFFFFFFF);
         cy += 12;
 
         if (tools.isEmpty()) {
-            g.drawString(mc.font, Component.translatable("hud.puzzlebackpack.no_tools"),
-                    x + 6, cy + 2, 0xFFAAAAAA, true);
+            drawFit(mc, g, Component.translatable("hud.puzzlebackpack.no_tools"),
+                    x + 6, cy + 2, w - 12, 0xFFAAAAAA);
             cy += 14;
         }
         java.util.Map<Long, Piece> occ = d.occupancyMap(); // built once per frame
@@ -181,14 +194,14 @@ public final class ClientSetup {
             g.drawString(mc.font, durPct + "%", x + 82, cy + 2, durColor, true);
             // ready / remaining seconds
             if (tool.broken()) {
-                g.drawString(mc.font, Component.translatable("hud.puzzlebackpack.broken"),
-                        x + 112, cy + 2, 0xFFFF5555, true);
+                drawFit(mc, g, Component.translatable("hud.puzzlebackpack.broken"),
+                        x + 112, cy + 2, w - 116, 0xFFFF5555);
             } else if (tool.mode == ToolMode.DISABLED) {
-                g.drawString(mc.font, Component.translatable("hud.puzzlebackpack.disabled"),
-                        x + 112, cy + 2, 0xFF888888, true);
+                drawFit(mc, g, Component.translatable("hud.puzzlebackpack.disabled"),
+                        x + 112, cy + 2, w - 116, 0xFF888888);
             } else if (tool.cooldown <= 0) {
-                g.drawString(mc.font, Component.translatable("hud.puzzlebackpack.ready"),
-                        x + 112, cy + 2, 0xFF7CFC00, true);
+                drawFit(mc, g, Component.translatable("hud.puzzlebackpack.ready"),
+                        x + 112, cy + 2, w - 116, 0xFF7CFC00);
             } else {
                 String secs = String.format(java.util.Locale.ROOT, "%.1fs", tool.cooldown / 20.0f);
                 g.drawString(mc.font, secs, x + 112, cy + 2, 0xFFFFD54F, true);
@@ -210,7 +223,7 @@ public final class ClientSetup {
                         ? "hud.puzzlebackpack.footer_placing" : "hud.puzzlebackpack.footer_paused",
                         trayCells,
                         KEY_BUILDING.getTranslatedKeyMessage().getString());
-        g.drawString(mc.font, footer, x + 6, cy + 2, 0xFFAAAAAA, true);
+        drawFit(mc, g, footer, x + 6, cy + 2, w - 12, 0xFFAAAAAA);
     }
 
     /** No vanilla hotbar; health/hunger/experience overlays stay. */

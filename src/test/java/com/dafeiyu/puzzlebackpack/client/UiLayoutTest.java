@@ -78,4 +78,43 @@ class UiLayoutTest {
             assertTrue(by + UiLayout.TARGET_BTN_H <= UiLayout.PANEL_H, "btn " + i);
         }
     }
+
+    /**
+     * Lang format safety (batch 7): vanilla TranslatableContents throws
+     * an uncaught IllegalArgumentException on a bare '%' (only %s and %%
+     * are legal), so every literal percent in both lang files must be
+     * escaped. Also locks en/zh key parity and placeholder counts.
+     */
+    @Test void langFilesAreFormatSafe() throws Exception {
+        var en = readLang("en_us");
+        var zh = readLang("zh_cn");
+        assertEquals(en.keySet(), zh.keySet());
+        for (var e : en.entrySet()) {
+            for (String v : new String[]{e.getValue(), zh.get(e.getKey())}) {
+                String stripped = v.replace("%%", "").replace("%s", "");
+                assertFalse(stripped.contains("%"),
+                        () -> "bare % in " + e.getKey() + ": " + v);
+                assertFalse(v.isBlank(), e.getKey());
+            }
+            assertEquals(count(e.getValue(), "%s"), count(zh.get(e.getKey()), "%s"),
+                    e.getKey());
+        }
+    }
+
+    private static int count(String s, String sub) {
+        int n = 0, i = 0;
+        while ((i = s.indexOf(sub, i)) >= 0) { n++; i += sub.length(); }
+        return n;
+    }
+
+    private static java.util.Map<String, String> readLang(String name) throws Exception {
+        var path = java.nio.file.Path.of("src/main/resources/assets/puzzlebackpack/lang/"
+                + name + ".json");
+        var map = new java.util.LinkedHashMap<String, String>();
+        var m = java.util.regex.Pattern.compile("\"([^\"]+)\": \"((?:[^\"\\\\]|\\\\.)*)\"")
+                .matcher(java.nio.file.Files.readString(path));
+        while (m.find()) map.put(m.group(1), m.group(2));
+        assertFalse(map.isEmpty(), name);
+        return map;
+    }
 }

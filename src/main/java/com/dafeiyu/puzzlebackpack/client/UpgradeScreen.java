@@ -99,7 +99,7 @@ public class UpgradeScreen extends Screen {
 
         int from = Math.max(1, d.level - Math.max(1, d.pendingUpgrades));
         Component title = Component.translatable("screen.puzzlebackpack.upgrade_title", from, from + 1);
-        g.drawString(font, title, width / 2 - font.width(title) / 2, y + 8, 0xFFFFFFFF, true);
+        drawFitCentered(g, title, width / 2, y + 8, W - 8, 0xFFFFFFFF);
         boolean expansionAvailable = d.unlockedCount() + d.trayPuzzleCells()
                 < com.dafeiyu.puzzlebackpack.core.Core.GRID_CELLS;
         boolean pityReady = d.choicesSinceExpansion >= 2 && expansionAvailable;
@@ -131,8 +131,8 @@ public class UpgradeScreen extends Screen {
             g.fill(cx + 1, cy + 1, cx + CARD_W - 1, cy + 7, card.rarity.color);
             Component rarity = Component.translatable(
                     "rarity.puzzlebackpack." + card.rarity.name().toLowerCase());
-            g.drawString(font, rarity, cx + CARD_W / 2 - font.width(rarity) / 2, cy + 10,
-                    card.rarity.color, false);
+            drawFitCentered(g, rarity, cx + CARD_W / 2, cy + 10, CARD_W - 4,
+                    card.rarity.color);
             // big icon (2x)
             g.pose().pushPose();
             g.pose().translate(cx + CARD_W / 2 - 16, cy + 24, 0);
@@ -141,7 +141,7 @@ public class UpgradeScreen extends Screen {
             g.pose().popPose();
 
             Component name = Component.translatable("card.puzzlebackpack." + card.name().toLowerCase());
-            g.drawString(font, name, cx + CARD_W / 2 - font.width(name) / 2, cy + 64, UiLayout.TEXT, false);
+            drawFitCentered(g, name, cx + CARD_W / 2, cy + 64, CARD_W - 4, UiLayout.TEXT);
             Component desc = Component.translatable("card.puzzlebackpack." + card.name().toLowerCase() + ".desc");
             String current = switch (card) {
                 case LOOP_SPEED, LOOP_SPEED_8 -> "+" + d.speedBonusPercent + "%";
@@ -156,12 +156,7 @@ public class UpgradeScreen extends Screen {
             if (current != null)
                 desc = desc.copy().append(" ")
                         .append(Component.translatable("card.puzzlebackpack.current", current));
-            int ly = cy + 80;
-            for (var line : font.split(desc, CARD_W - 14)) {
-                g.drawString(font, line, cx + CARD_W / 2 - font.width(line) / 2, ly, 0xFF555555, false);
-                ly += 10;
-                if (ly > cy + CARD_H - 12) break;
-            }
+            drawDesc(g, desc, cx, cy);
         }
 
         // reroll button: gold ingot x2
@@ -179,7 +174,31 @@ public class UpgradeScreen extends Screen {
 
         Component hint = Component.translatable("screen.puzzlebackpack.upgrade_hint",
                 ClientSetup.KEY_UPGRADE.getTranslatedKeyMessage().getString());
-        g.drawString(font, hint, width / 2 - font.width(hint) / 2, ry + 28, 0xFFAAAAAA, true);
+        drawFitCentered(g, hint, width / 2, ry + 28, W - 8, 0xFFAAAAAA);
+    }
+
+    /**
+     * Card description: never silently truncate. Long locales (English
+     * gear/backpack run 7-9 lines at full size) shrink until every
+     * line fits the 58px description area.
+     */
+    private void drawDesc(GuiGraphics g, Component desc, int cx, int cy) {
+        float scale = 1.0f;
+        java.util.List<net.minecraft.util.FormattedCharSequence> lines;
+        while (true) {
+            lines = font.split(desc, (int) ((CARD_W - 14) / scale));
+            if (lines.size() * 10 * scale <= 58 || scale <= 0.5f) break;
+            scale -= 0.05f;
+        }
+        g.pose().pushPose();
+        g.pose().translate(cx + CARD_W / 2.0f, cy + 80, 0);
+        g.pose().scale(scale, scale, 1.0f);
+        int ly = 0;
+        for (var line : lines) {
+            g.drawString(font, line, -font.width(line) / 2, ly, 0xFF555555, false);
+            ly += 10;
+        }
+        g.pose().popPose();
     }
 
     /** Draw text scaled down when it would overflow its box (long locales). */

@@ -131,8 +131,8 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
         if (d.pendingUpgrades > 0) {
             Component pending = Component.translatable("screen.puzzlebackpack.pending", d.pendingUpgrades,
                         ClientSetup.KEY_UPGRADE.getTranslatedKeyMessage().getString());
-            g.drawString(font, pending, x + UiLayout.LEFT_W / 2 - font.width(pending) / 2,
-                    y + UiLayout.PENDING_Y, 0xFFB03A2E, false);
+            drawFitCentered(g, pending, x + UiLayout.LEFT_W / 2,
+                    y + UiLayout.PENDING_Y, UiLayout.LEFT_W - 8, 0xFFB03A2E);
         }
     }
 
@@ -262,8 +262,8 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
     private void drawRightPanel(GuiGraphics g, int x, int y, BackpackData d) {
         int rx = x + UiLayout.RIGHT_X;
         // pouch 3x2
-        g.drawString(font, Component.translatable("screen.puzzlebackpack.pouch"),
-                rx + 8, y + 6, UiLayout.TEXT, false);
+        drawFit(g, Component.translatable("screen.puzzlebackpack.pouch"),
+                rx + 8, y + 6, UiLayout.RIGHT_W - 16, UiLayout.TEXT);
         for (int i = 0; i < Core.POUCH_SLOTS; i++) {
             int sx = x + UiLayout.POUCH_X + (i % 3) * 18;
             int sy = y + UiLayout.POUCH_Y + (i / 3) * 18;
@@ -276,9 +276,9 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
             }
         }
         // building slot [B]
-        g.drawString(font, Component.translatable("screen.puzzlebackpack.building",
+        drawFit(g, Component.translatable("screen.puzzlebackpack.building",
                         ClientSetup.KEY_BUILDING.getTranslatedKeyMessage().getString()),
-                rx + 8, y + UiLayout.BUILDING_Y - 12, UiLayout.TEXT, false);
+                rx + 8, y + UiLayout.BUILDING_Y - 12, UiLayout.RIGHT_W - 16, UiLayout.TEXT);
         int bx = x + UiLayout.BUILDING_X, by = y + UiLayout.BUILDING_Y;
         drawSlot(g, bx - 1, by - 1);
         if (d.buildingCount > 0) {
@@ -286,10 +286,11 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
             g.renderItem(stack, bx, by);
             g.renderItemDecorations(font, stack, bx, by);
         }
-        g.drawString(font, d.buildingMode
+        drawFit(g, d.buildingMode
                         ? Component.translatable("screen.puzzlebackpack.building_on")
                         : Component.translatable("screen.puzzlebackpack.building_off_short"),
-                bx + 22, by + 4, d.buildingMode ? 0xFF2E7D32 : UiLayout.TEXT, false);
+                bx + 22, by + 4, UiLayout.RIGHT_W - 30,
+                d.buildingMode ? 0xFF2E7D32 : UiLayout.TEXT);
 
         // puzzle tray: title counts puzzle pieces, 3 entries per page
         List<Piece> tray = d.trayPieces();
@@ -301,9 +302,9 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
                         tray.size(), trayPuzzle),
                 rx + 8, y + UiLayout.TRAY_Y - 12, UiLayout.RIGHT_W - 32, UiLayout.TEXT);
         String pageText = (trayPage + 1) + "/" + pages;
-        g.drawString(font, pageText,
-                rx + UiLayout.RIGHT_W - 8 - font.width(pageText),
-                y + UiLayout.TRAY_Y - 12, UiLayout.TEXT, false);
+        drawFit(g, Component.literal(pageText),
+                rx + UiLayout.RIGHT_W - 8 - Math.min(28, font.width(pageText)),
+                y + UiLayout.TRAY_Y - 12, 28, UiLayout.TEXT);
         for (int i = 0; i < UiLayout.TRAY_PER_PAGE; i++) {
             int idx = trayPage * UiLayout.TRAY_PER_PAGE + i;
             int ex = x + UiLayout.TRAY_X;
@@ -320,8 +321,8 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
                             ex + 6 + c[0] * 12 + 11, ey + 3 + c[1] * 11 + 10,
                             UiLayout.pieceColor(p.kind));
                 }
-                g.drawString(font, Component.translatable("screen.puzzlebackpack.puzzle_cells", p.puzzleSize),
-                        ex + 34, ey + 9, UiLayout.TEXT_LIGHT, false);
+                drawFit(g, Component.translatable("screen.puzzlebackpack.puzzle_cells", p.puzzleSize),
+                        ex + 34, ey + 9, UiLayout.TRAY_ENTRY_W - 36, UiLayout.TEXT_LIGHT);
             } else {
                 ItemStack icon = PieceItems.iconStack(p);
                 g.renderItem(icon, ex + 5, ey + 5);
@@ -377,12 +378,13 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
         super.render(g, mouseX, mouseY, partial);
         Piece hovered = pieceAtMouse(mouseX, mouseY);
         if (hovered != null && heldPieceId < 0) {
-            g.renderComponentTooltip(font, tooltipFor(hovered), mouseX, mouseY);
+            g.renderComponentTooltip(font, wrapTooltip(tooltipFor(hovered)), mouseX, mouseY);
         } else if (heldPieceId < 0 && pouchTooltip(g, mouseX, mouseY)) {
             // pouch / building / target hover handled inside
-        } else {
+        } else if (heldPieceId < 0) {
             renderTooltip(g, mouseX, mouseY);
         }
+        // While holding a piece no tooltip may cover the held shape.
         if (heldPieceId >= 0 && data().byId(heldPieceId) == null) heldPieceId = -1;
         if (heldPieceId >= 0) {
             Piece p = data().byId(heldPieceId);
@@ -410,6 +412,23 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
                 drawPiece(g, gx, gy, p, 0, 0, heldRotation);
             }
         }
+    }
+
+    /**
+     * Vanilla tooltips do not wrap: long lines (gear/food, especially
+     * English) would run off-screen. Wrap every line to 220px.
+     */
+    private List<Component> wrapTooltip(List<Component> lines) {
+        List<Component> out = new ArrayList<>();
+        for (Component line : lines) {
+            if (font.width(line) <= 220) { out.add(line); continue; }
+            for (var seq : font.split(line, 220)) {
+                StringBuilder sb = new StringBuilder();
+                seq.accept((idx, style, cp) -> { sb.appendCodePoint(cp); return true; });
+                out.add(Component.literal(sb.toString()));
+            }
+        }
+        return out;
     }
 
     /** Hover tooltips for the non-slot right-panel areas. */
