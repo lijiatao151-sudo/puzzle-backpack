@@ -1,0 +1,773 @@
+package com.dafeiyu.puzzlebackpack.core;
+
+import java.util.*;
+
+/**
+ * Pure game rules for Puzzle Backpack. No Minecraft dependencies so every
+ * rule can be unit-tested headlessly.
+ *
+ * Evidence tiers (kept separate on purpose):
+ *  - Video frame-by-frame correction (BV1V4UEz7ELS): board is always 9x6,
+ *    expansion gives a 2-cell puzzle piece into the tray and only unlocks
+ *    cells when dragged onto locked cells, loop speed is +5% (plus a rarer
+ *    +8% card), max-health card caps at three rows of hearts (60), gear is
+ *    a puzzle piece that makes neighbouring tools cut each other's
+ *    cooldown, epic hourglass refreshes neighbouring tools every 10s,
+ *    mirror copies the material gain on its other side, auto-attack
+ *    defaults are hostile/neutral/animal/pet on and player off, shovel is
+ *    its own tool, tools right-click-cycle auto/manual/disabled, food only
+ *    auto-eats from the grid (any edible, spider eye included), materials
+ *    stack in one cell with a count, offhand bucket is manual-use.
+ *  - User hard requirements: start with 15 unlocked cells, E opens only
+ *    this backpack, drops into a real 6-slot pouch, XP only from absorbed
+ *    XP orbs with rising thresholds and no death reset, right-click splits
+ *    puzzle pieces not tools, cards must really work plus new cards.
+ *  - Supplement design (video never showed it): expansion pity (two
+ *    offers without expansion guarantee it in the next), killing-card
+ *    effect (video did not show it clearly), material percentages, XP 1:1
+ *    with 20/30/40 thresholds, card weights, new-card values, reroll paid
+ *    from the pouch, pouch-full drops stay on the ground.
+ */
+public final class Core {
+    private Core() {}
+
+    public enum PieceKind { SWORD, AXE, PICKAXE, SHOVEL, FOOD, GEAR, HOURGLASS, MATERIAL, MIRROR, PUZZLE }
+
+    public enum Material { NONE, COAL, REDSTONE, IRON, BONE }
+
+    /** Tool mode, right-click in the grid cycles AUTO -> MANUAL -> DISABLED. */
+    public enum ToolMode {
+        AUTO("A"), MANUAL("M"), DISABLED("X");
+        public final String letter;
+        ToolMode(String letter) { this.letter = letter; }
+        public ToolMode next() { return values()[(ordinal() + 1) % values().length]; }
+    }
+
+    public enum Rarity {
+        COMMON(0xFF9A9A9A), UNCOMMON(0xFF4CAF50), RARE(0xFF3D7BD6), EPIC(0xFF9B59D0);
+        public final int color;
+        Rarity(int color) { this.color = color; }
+    }
+
+    public enum ToolTier {
+        WOOD(59, 4, 2.0f, 40, 36, 30, 28),
+        STONE(131, 5, 4.0f, 35, 32, 26, 24),
+        IRON(250, 6, 6.0f, 30, 28, 22, 20),
+        DIAMOND(1561, 7, 8.0f, 25, 24, 18, 16),
+        NETHERITE(2031, 8, 9.0f, 20, 20, 14, 12);
+        public final int durability, swordDamage, swordCd, axeCd, pickCd, shovelCd;
+        public final float mineSpeed;
+        ToolTier(int d, int dmg, float speed, int scd, int acd, int pcd, int shcd) {
+            durability = d; swordDamage = dmg; mineSpeed = speed;
+            swordCd = scd; axeCd = acd; pickCd = pcd; shovelCd = shcd;
+        }
+        public int baseCooldown(PieceKind k) {
+            return switch (k) {
+                case SWORD -> swordCd; case AXE -> axeCd;
+                case PICKAXE -> pickCd; case SHOVEL -> shovelCd;
+                default -> 20;
+            };
+        }
+    }
+
+    /**
+     * Upgrade card pool (video): expansion / loop +5% / loop +8% / max
+     * health / perpetual gear / hourglass / mirror / killing, plus the
+     * user-requested new cards blade/miner/harvest/frugal and repair.
+     * Weight = relative draw weight (supplement design).
+     */
+    public enum UpgradeCard {
+        BACKPACK(Rarity.UNCOMMON, 70),      // 背包扩展: 2-cell puzzle piece into tray
+        LOOP_SPEED(Rarity.COMMON, 100),     // 熟能生巧 +5%
+        LOOP_SPEED_8(Rarity.RARE, 25),      // 熟能生巧 +8% (rarer)
+        VITALITY(Rarity.RARE, 40),          // 血上限 +2, cap 60, chance-based
+        GEAR(Rarity.UNCOMMON, 60),          // 永动齿轮 piece
+        HOURGLASS(Rarity.EPIC, 15),         // 时间沙漏 piece, refresh neighbours /10s
+        MIRROR(Rarity.RARE, 50),            // 镜像碎片 piece
+        KILLING(Rarity.EPIC, 20),           // 杀戮 late card (effect = supplement)
+        BLADE(Rarity.UNCOMMON, 50),         // 利刃 (new card)
+        MINER(Rarity.UNCOMMON, 50),         // 矿脉 (new card)
+        HARVEST(Rarity.UNCOMMON, 50),       // 丰收 (new card)
+        FRUGAL(Rarity.UNCOMMON, 50),        // 巧手 (new card)
+        REPAIR(Rarity.COMMON, 60);          // 工具保养
+        public final Rarity rarity;
+        public final int weight;
+        UpgradeCard(Rarity rarity, int weight) { this.rarity = rarity; this.weight = weight; }
+    }
+
+    /** Auto-attack target categories, bit order matches the five UI buttons. */
+    public static final int TARGET_HOSTILE = 1, TARGET_NEUTRAL = 2, TARGET_ANIMAL = 4,
+            TARGET_PLAYER = 8, TARGET_PET = 16;
+    /** Video default: hostile/neutral/animal/pet on, player off. */
+    public static final int DEFAULT_TARGET_MASK =
+            TARGET_HOSTILE | TARGET_NEUTRAL | TARGET_ANIMAL | TARGET_PET;
+
+    public static final int GRID_W = 9, GRID_H = 6, GRID_CELLS = GRID_W * GRID_H; // 54
+    public static final int START_UNLOCKED = 15;
+    public static final int POUCH_SLOTS = 6;
+    public static final int BUILDING_MAX = 64;
+    public static final int BASE_MAX_HEALTH = 20;
+    public static final int MAX_HEALTH_CAP = 60;   // three rows of hearts
+    public static final int HOURGLASS_PERIOD_TICKS = 200; // 10 seconds
+    public static final int KILLING_MIN_LEVEL = 5;  // late card (supplement gate)
+
+    /** Legacy rectangle stages, only for old-save migration. */
+    public static final int[][] STAGES = {{5,3},{7,3},{9,3},{9,4},{9,5},{9,6}};
+
+    public static int stageFromLegacyCapacity(int capacity) {
+        int stage = 0;
+        for (int i = 0; i < STAGES.length; i++)
+            if (capacity >= STAGES[i][0] * STAGES[i][1]) stage = i;
+        return stage;
+    }
+
+    /** Base (rotation 0) cell offsets for a piece kind. Puzzle size 1 or 2. */
+    public static List<int[]> baseCells(PieceKind kind, int puzzleSize) {
+        return switch (kind) {
+            case SWORD -> List.of(new int[]{0,0}, new int[]{0,1});
+            case AXE -> List.of(new int[]{0,0}, new int[]{0,1}, new int[]{1,1});
+            case PICKAXE -> List.of(new int[]{0,0}, new int[]{1,0}, new int[]{2,0}, new int[]{1,1});
+            // Small T (3 cells) so starter tools stay within 12 cells.
+            case SHOVEL -> List.of(new int[]{0,0}, new int[]{1,0}, new int[]{1,1});
+            case PUZZLE -> puzzleSize >= 2
+                    ? List.of(new int[]{0,0}, new int[]{0,1})
+                    : List.of(new int[]{0,0});
+            default -> List.of(new int[]{0,0});
+        };
+    }
+
+    public static List<int[]> rotatedCells(PieceKind kind, int puzzleSize, int rotation) {
+        List<int[]> cells = new ArrayList<>();
+        for (int[] c : baseCells(kind, puzzleSize)) {
+            int x = c[0], y = c[1];
+            for (int i = 0; i < (rotation & 3); i++) { int t = x; x = -y; y = t; }
+            cells.add(new int[]{x, y});
+        }
+        int minX = cells.stream().mapToInt(c -> c[0]).min().orElse(0);
+        int minY = cells.stream().mapToInt(c -> c[1]).min().orElse(0);
+        for (int[] c : cells) { c[0] -= minX; c[1] -= minY; }
+        return cells;
+    }
+
+    public static final class Piece {
+        public int id;
+        public PieceKind kind;
+        public ToolTier tier = ToolTier.WOOD;
+        public Material material = Material.NONE;
+        public ToolMode mode = ToolMode.AUTO;   // tools only
+        public int x = -1, y = -1, rotation = 0;
+        public boolean inGrid = false;
+        public int durability, maxDurability;
+        public int cooldown = 0;
+        public int puzzleSize = 1;          // PUZZLE only
+        public int count = 1;               // MATERIAL stack count in one cell
+        public int nutrition = 5;           // FOOD only (bread default)
+        public float saturation = 6.0f;     // FOOD only
+        public String itemId = "";          // source item, for icon/return
+
+        public Piece() {}
+        public Piece(int id, PieceKind kind) {
+            this.id = id; this.kind = kind;
+            if (isTool()) { maxDurability = tier.durability; durability = maxDurability; }
+        }
+        public boolean isTool() {
+            return kind == PieceKind.SWORD || kind == PieceKind.AXE
+                    || kind == PieceKind.PICKAXE || kind == PieceKind.SHOVEL;
+        }
+        public boolean broken() { return isTool() && durability <= 0; }
+        public List<int[]> cells() { return rotatedCells(kind, puzzleSize, rotation); }
+        public int cellCount() { return cells().size(); }
+        public Piece copy() {
+            Piece p = new Piece(); p.id = id; p.kind = kind; p.tier = tier; p.material = material;
+            p.mode = mode; p.x = x; p.y = y; p.rotation = rotation; p.inGrid = inGrid;
+            p.durability = durability; p.maxDurability = maxDurability; p.cooldown = cooldown;
+            p.puzzleSize = puzzleSize; p.count = count;
+            p.nutrition = nutrition; p.saturation = saturation; p.itemId = itemId;
+            return p;
+        }
+    }
+
+    /** One pouch slot: an item id + count. Pure data; MC layer maps ids. */
+    public static final class PouchSlot {
+        public String itemId = "";
+        public int count = 0;
+        /** Remaining tool durability, -1 = not a tool / full. */
+        public int durability = -1;
+        public boolean empty() { return count <= 0 || itemId.isEmpty(); }
+        public void clear() { itemId = ""; count = 0; durability = -1; }
+    }
+
+    public static final class BackpackData {
+        public boolean initialized = false;
+        public int level = 1;
+        public int xp = 0;
+        public int pendingUpgrades = 0;
+        /** Unlocked cells on the always-9x6 board, index y*9+x. */
+        public final boolean[] unlocked = new boolean[GRID_CELLS];
+        public int stage = 0;                       // legacy mirror only
+        public int speedBonusPercent = 0;           // loop speed stacks (+5/+8 each)
+        public int vitality = 0;                    // max-health stacks (+2 each, cap 60)
+        public int bladeBonus = 0;                  // BLADE stacks (+2 sword dmg)
+        public int minerBonus = 0;                  // MINER stacks (+1 ore drop)
+        public int harvestBonus = 0;                // HARVEST stacks (+1 log drop)
+        public int frugalPercent = 0;               // FRUGAL stacks (-20% durability use)
+        public int killingStacks = 0;               // KILLING stacks (supplement effect)
+        public int autoTargetMask = DEFAULT_TARGET_MASK;
+        public boolean buildingMode = false;
+        public int nextPieceId = 1;
+        public long offerSeed = 0;
+        public int offerCount = 0;                  // rerolls/choices counter for offers
+        /** Offers in a row without expansion; >=2 guarantees it (supplement pity). */
+        public int choicesSinceExpansion = 0;
+        public long tickCounter = 0;                // hourglass phase
+        public final List<Piece> pieces = new ArrayList<>();   // grid + tray together
+        public final PouchSlot[] pouch = new PouchSlot[POUCH_SLOTS];
+        public String buildingItemId = "";
+        public int buildingCount = 0;
+        public long totalKills = 0, totalBlocks = 0, totalEaten = 0;
+
+        public BackpackData() { for (int i = 0; i < POUCH_SLOTS; i++) pouch[i] = new PouchSlot(); }
+
+        public int width() { return GRID_W; }
+        public int height() { return GRID_H; }
+        public boolean isUnlocked(int x, int y) {
+            return x >= 0 && y >= 0 && x < GRID_W && y < GRID_H && unlocked[y * GRID_W + x];
+        }
+        public int unlockedCount() {
+            int n = 0; for (boolean b : unlocked) if (b) n++; return n;
+        }
+        /** Unlocked cells (legacy name kept for callers). */
+        public int capacity() { return unlockedCount(); }
+        /** Cells one expansion card eventually adds (a 2-cell puzzle piece). */
+        public int nextStageGain() { return unlockedCount() >= GRID_CELLS ? 0 : 2; }
+
+        private void syncStageMirror() { stage = stageFromLegacyCapacity(unlockedCount()); }
+
+        /** Starter shape: centred 5x3 block, 15 cells. */
+        public void unlockStarterShape() {
+            Arrays.fill(unlocked, false);
+            for (int y = 1; y <= 3; y++)
+                for (int x = 2; x <= 6; x++) unlocked[y * GRID_W + x] = true;
+            syncStageMirror();
+        }
+
+        /** Legacy rectangle anchored at (0,0) so old piece coordinates stay valid. */
+        public void unlockRectangle(int w, int h) {
+            Arrays.fill(unlocked, false);
+            for (int y = 0; y < Math.min(h, GRID_H); y++)
+                for (int x = 0; x < Math.min(w, GRID_W); x++) unlocked[y * GRID_W + x] = true;
+            syncStageMirror();
+        }
+
+        /**
+         * Legacy capacity number -> that many unlocked cells, starter shape
+         * first, then cells nearest the starter block.
+         */
+        public void unlockFirstCells(int count) {
+            Arrays.fill(unlocked, false);
+            List<int[]> order = new ArrayList<>();
+            for (int y = 0; y < GRID_H; y++)
+                for (int x = 0; x < GRID_W; x++) order.add(new int[]{x, y});
+            order.sort(Comparator
+                    .comparingInt((int[] c) -> starterDistance(c[0], c[1]))
+                    .thenComparingInt(c -> c[1]).thenComparingInt(c -> c[0]));
+            int n = Math.max(0, Math.min(GRID_CELLS, count));
+            for (int i = 0; i < n; i++) {
+                int[] c = order.get(i);
+                unlocked[c[1] * GRID_W + c[0]] = true;
+            }
+            syncStageMirror();
+        }
+
+        private static int starterDistance(int x, int y) {
+            int dx = x < 2 ? 2 - x : x > 6 ? x - 6 : 0;
+            int dy = y < 1 ? 1 - y : y > 3 ? y - 3 : 0;
+            return dx + dy;
+        }
+
+        public long unlockedMask() {
+            long mask = 0;
+            for (int i = 0; i < GRID_CELLS; i++) if (unlocked[i]) mask |= 1L << i;
+            return mask;
+        }
+        public void setUnlockedMask(long mask) {
+            for (int i = 0; i < GRID_CELLS; i++) unlocked[i] = (mask & (1L << i)) != 0;
+            syncStageMirror();
+        }
+
+        public int maxHealth() {
+            return Math.min(MAX_HEALTH_CAP, BASE_MAX_HEALTH + vitality * 2);
+        }
+        public boolean vitalityAtCap() { return maxHealth() >= MAX_HEALTH_CAP; }
+
+        public Piece byId(int id) {
+            for (Piece p : pieces) if (p.id == id) return p;
+            return null;
+        }
+        // Plain loops: these run per frame (HUD/render) and per tick.
+        public List<Piece> gridPieces() {
+            List<Piece> out = new ArrayList<>();
+            for (Piece p : pieces) if (p.inGrid) out.add(p);
+            return out;
+        }
+        public List<Piece> trayPieces() {
+            List<Piece> out = new ArrayList<>();
+            for (Piece p : pieces) if (!p.inGrid) out.add(p);
+            return out;
+        }
+        public List<Piece> trayPuzzlePieces() {
+            List<Piece> out = new ArrayList<>();
+            for (Piece p : pieces) if (!p.inGrid && p.kind == PieceKind.PUZZLE) out.add(p);
+            return out;
+        }
+        public int trayPuzzleCells() {
+            return trayPuzzlePieces().stream().mapToInt(p -> p.puzzleSize).sum();
+        }
+
+        private Piece add(PieceKind kind, boolean inGrid, int x, int y, int rot) {
+            Piece p = new Piece(nextPieceId++, kind);
+            p.inGrid = inGrid; p.x = x; p.y = y; p.rotation = rot;
+            pieces.add(p);
+            return p;
+        }
+
+        /**
+         * Starter layout in the centred 5x3 unlocked block (x 2..6, y 1..3),
+         * occupying 12 of 15 cells so the player can rearrange. The wooden
+         * shovel starts in the tray (grid tools alone would fill the board);
+         * materials are in the tray too; the puzzle tray starts empty (video).
+         */
+        public static BackpackData createStarter(long seed) {
+            BackpackData d = new BackpackData();
+            d.initialized = true;
+            d.offerSeed = seed;
+            d.unlockStarterShape();
+            Piece sword = d.add(PieceKind.SWORD, true, 2, 1, 0); sword.itemId = "minecraft:wooden_sword";
+            Piece axe = d.add(PieceKind.AXE, true, 3, 1, 0); axe.itemId = "minecraft:wooden_axe";
+            Piece pick = d.add(PieceKind.PICKAXE, true, 4, 1, 0); pick.itemId = "minecraft:wooden_pickaxe";
+            Piece bread = d.add(PieceKind.FOOD, true, 2, 3, 0);
+            bread.itemId = "minecraft:bread";
+            Piece bread2 = d.add(PieceKind.FOOD, true, 3, 3, 0);
+            bread2.itemId = "minecraft:bread";
+            d.add(PieceKind.GEAR, true, 4, 3, 0); // touching the axe
+            // the 3 free cells (6,2)(5,3)(6,3) form the shovel's small-T shape
+            // tray first entry: shovel, then materials + a 2-cell puzzle piece
+            Piece shovel = d.add(PieceKind.SHOVEL, false, -1, -1, 0);
+            shovel.itemId = "minecraft:wooden_shovel";
+            Piece coal = d.add(PieceKind.MATERIAL, false, -1, -1, 0);
+            coal.material = Material.COAL; coal.itemId = "minecraft:coal";
+            Piece iron = d.add(PieceKind.MATERIAL, false, -1, -1, 0);
+            iron.material = Material.IRON; iron.itemId = "minecraft:iron_ingot";
+            // No free puzzle piece: video tray starts at x0, expansion
+            // cells only come from upgrade cards (user hard requirement).
+            return d;
+        }
+
+        public int occupiedCells() {
+            return gridPieces().stream().mapToInt(Piece::cellCount).sum();
+        }
+
+        private Set<Long> occupiedExcept(int excludeId) {
+            Set<Long> set = new HashSet<>();
+            for (Piece p : pieces) {
+                if (!p.inGrid || p.id == excludeId) continue;
+                for (int[] c : p.cells()) set.add(key(p.x + c[0], p.y + c[1]));
+            }
+            return set;
+        }
+        private static long key(int x, int y) { return ((long) x << 32) | (y & 0xffffffffL); }
+
+        public boolean canPlace(Piece piece, int x, int y, int rotation) {
+            if (piece.kind == PieceKind.PUZZLE) return false; // puzzle pieces unlock, not occupy
+            Set<Long> occ = occupiedExcept(piece.id);
+            for (int[] c : rotatedCells(piece.kind, piece.puzzleSize, rotation)) {
+                int cx = x + c[0], cy = y + c[1];
+                if (!isUnlocked(cx, cy)) return false;
+                if (occ.contains(key(cx, cy))) return false;
+            }
+            return true;
+        }
+
+        public boolean movePiece(int id, int x, int y, int rotation) {
+            Piece p = byId(id);
+            if (p == null || !canPlace(p, x, y, rotation)) return false;
+            p.inGrid = true; p.x = x; p.y = y; p.rotation = rotation & 3;
+            return true;
+        }
+
+        public boolean pieceToTray(int id) {
+            Piece p = byId(id);
+            if (p == null || p.kind == PieceKind.PUZZLE) return false;
+            p.inGrid = false; p.x = -1; p.y = -1;
+            return true;
+        }
+
+        /** A tray puzzle piece may only land on locked cells. */
+        public boolean canPlacePuzzle(Piece piece, int x, int y, int rotation) {
+            if (piece == null || piece.kind != PieceKind.PUZZLE || piece.inGrid) return false;
+            Set<Long> occ = occupiedExcept(piece.id);
+            for (int[] c : rotatedCells(piece.kind, piece.puzzleSize, rotation)) {
+                int cx = x + c[0], cy = y + c[1];
+                if (cx < 0 || cy < 0 || cx >= GRID_W || cy >= GRID_H) return false;
+                if (isUnlocked(cx, cy)) return false;      // must unlock new cells
+                if (occ.contains(key(cx, cy))) return false;
+            }
+            return true;
+        }
+
+        /** Drag a tray puzzle piece onto locked cells: unlock them, consume it. */
+        public boolean placePuzzlePiece(int id, int x, int y, int rotation) {
+            Piece p = byId(id);
+            if (!canPlacePuzzle(p, x, y, rotation)) return false;
+            for (int[] c : rotatedCells(p.kind, p.puzzleSize, rotation))
+                unlocked[(y + c[1]) * GRID_W + (x + c[0])] = true;
+            pieces.remove(p);
+            syncStageMirror();
+            return true;
+        }
+
+        /**
+         * Right-click split (video): a 2-cell puzzle piece in the tray
+         * becomes two 1-cell puzzle pieces. Tools can never be split;
+         * right-clicking a tool cycles its mode instead.
+         */
+        public boolean splitPuzzle(int id) {
+            Piece p = byId(id);
+            if (p == null || p.kind != PieceKind.PUZZLE || p.inGrid || p.puzzleSize < 2) return false;
+            p.puzzleSize = 1;
+            Piece extra = new Piece(nextPieceId++, PieceKind.PUZZLE);
+            extra.puzzleSize = 1;
+            pieces.add(extra);
+            return true;
+        }
+
+        /** Right-click a tool: AUTO -> MANUAL -> DISABLED -> AUTO. */
+        public boolean cycleToolMode(int id) {
+            Piece p = byId(id);
+            if (p == null || !p.isTool()) return false;
+            p.mode = p.mode.next();
+            return true;
+        }
+
+        /**
+         * Materials stack in one cell with a count (e.g. coal x46): adding
+         * more of the same material merges into the existing piece wherever
+         * it sits, otherwise a new tray piece is created.
+         */
+        public Piece addMaterialCount(Material material, String itemId, int count) {
+            for (Piece p : pieces) {
+                if (p.kind == PieceKind.MATERIAL && p.material == material
+                        && Objects.equals(p.itemId, itemId)) {
+                    p.count += count;
+                    return p;
+                }
+            }
+            Piece p = add(PieceKind.MATERIAL, false, -1, -1, 0);
+            p.material = material; p.itemId = itemId; p.count = Math.max(1, count);
+            return p;
+        }
+
+        // ---------- XP: only absorbed XP orbs, 1:1, rising thresholds ----------
+        public int xpForNextLevel() { return 20 + 10 * (level - 1); } // supplement design
+
+        /** @return levels gained */
+        public int addExperienceFromOrb(int orbValue) {
+            if (orbValue <= 0) return 0;
+            xp += orbValue;
+            int gained = 0;
+            while (xp >= xpForNextLevel()) {
+                xp -= xpForNextLevel();
+                level++;
+                pendingUpgrades++;
+                gained++;
+            }
+            return gained;
+        }
+
+        // ---------- Upgrade offers ----------
+        private boolean cardAvailable(UpgradeCard card) {
+            return switch (card) {
+                // No point offering expansion when tray pieces already fill the board.
+                case BACKPACK -> unlockedCount() + trayPuzzleCells() < GRID_CELLS;
+                case VITALITY -> !vitalityAtCap();
+                case KILLING -> level >= KILLING_MIN_LEVEL;
+                case FRUGAL -> frugalPercent < 80;
+                // Repair is a dead card when nothing is damaged.
+                case REPAIR -> pieces.stream().anyMatch(
+                        pc -> pc.isTool() && pc.durability < pc.maxDurability);
+                default -> true;
+            };
+        }
+
+        public List<UpgradeCard> upgradeChoices() {
+            List<UpgradeCard> pool = new ArrayList<>();
+            for (UpgradeCard c : UpgradeCard.values()) if (cardAvailable(c)) pool.add(c);
+            Random rng = new Random(offerSeed * 31L + offerCount * 1000003L + level);
+            // Weighted sampling without replacement (Efraimidis-Spirakis keys).
+            Map<UpgradeCard, Double> keys = new HashMap<>();
+            for (UpgradeCard c : pool)
+                keys.put(c, -Math.log(Math.max(1e-9, rng.nextDouble())) / c.weight);
+            pool.sort(Comparator.comparingDouble(keys::get));
+            List<UpgradeCard> out = new ArrayList<>();
+            // Supplement pity: two offers without expansion guarantee it next.
+            if (choicesSinceExpansion >= 2 && cardAvailable(UpgradeCard.BACKPACK))
+                out.add(UpgradeCard.BACKPACK);
+            for (UpgradeCard c : pool) {
+                if (out.size() >= 3) break;
+                if (!out.contains(c)) out.add(c);
+            }
+            return out;
+        }
+
+        /** Track the pity counter for the offer being left behind. */
+        private void noteOfferLeft(List<UpgradeCard> offer) {
+            if (offer.contains(UpgradeCard.BACKPACK)) choicesSinceExpansion = 0;
+            else choicesSinceExpansion++;
+        }
+
+        public boolean chooseUpgrade(UpgradeCard card) {
+            if (pendingUpgrades <= 0) return false;
+            List<UpgradeCard> offer = upgradeChoices();
+            if (!offer.contains(card)) return false;
+            pendingUpgrades--;
+            noteOfferLeft(offer);
+            offerCount++;
+            switch (card) {
+                case BACKPACK -> {
+                    // 2-cell puzzle piece into the tray; cells unlock on drag.
+                    Piece p = add(PieceKind.PUZZLE, false, -1, -1, 0);
+                    p.puzzleSize = 2;
+                }
+                case VITALITY -> { if (!vitalityAtCap()) vitality++; }
+                case LOOP_SPEED -> speedBonusPercent += 5;   // 熟能生巧 +5%, stacks
+                case LOOP_SPEED_8 -> speedBonusPercent += 8; // rarer +8% version
+                case MIRROR -> add(PieceKind.MIRROR, false, -1, -1, 0);
+                case GEAR -> add(PieceKind.GEAR, false, -1, -1, 0);
+                case HOURGLASS -> add(PieceKind.HOURGLASS, false, -1, -1, 0);
+                case KILLING -> killingStacks++;
+                case REPAIR -> { for (Piece p : pieces) if (p.isTool()) p.durability = p.maxDurability; }
+                case BLADE -> bladeBonus += 2;
+                case MINER -> minerBonus += 1;
+                case HARVEST -> harvestBonus += 1;
+                case FRUGAL -> frugalPercent = Math.min(80, frugalPercent + 20);
+            }
+            return true;
+        }
+
+        /** Reroll: 2 gold ingots from the pouch, all three cards replaced. */
+        public boolean reroll() {
+            if (pendingUpgrades <= 0) return false;
+            if (pouchCount("minecraft:gold_ingot") < 2) return false;
+            noteOfferLeft(upgradeChoices());
+            pouchConsume("minecraft:gold_ingot", 2);
+            offerCount++;
+            return true;
+        }
+
+        // ---------- Pouch (real independent 6 slots) ----------
+        public int pouchCount(String itemId) {
+            int n = 0;
+            for (PouchSlot s : pouch) if (!s.empty() && s.itemId.equals(itemId)) n += s.count;
+            return n;
+        }
+
+        public boolean pouchCanFit(String itemId, int count, int maxStack) {
+            int space = 0;
+            for (PouchSlot s : pouch) {
+                if (s.empty()) space += maxStack;
+                else if (s.itemId.equals(itemId)) space += Math.max(0, maxStack - s.count);
+            }
+            return space >= count;
+        }
+
+        /** @return remainder that did not fit (stays on the ground) */
+        public int pouchAdd(String itemId, int count, int maxStack) {
+            return pouchAdd(itemId, count, maxStack, -1);
+        }
+
+        /** Tool-aware add: remaining durability survives the pouch round-trip. */
+        public int pouchAdd(String itemId, int count, int maxStack, int durability) {
+            int left = count;
+            for (PouchSlot s : pouch) {
+                if (left <= 0) break;
+                if (!s.empty() && s.itemId.equals(itemId) && s.count < maxStack) {
+                    int put = Math.min(left, maxStack - s.count);
+                    s.count += put; left -= put;
+                }
+            }
+            for (PouchSlot s : pouch) {
+                if (left <= 0) break;
+                if (s.empty()) {
+                    int put = Math.min(left, maxStack);
+                    s.itemId = itemId; s.count = put; s.durability = durability; left -= put;
+                }
+            }
+            return left;
+        }
+
+        public boolean pouchConsume(String itemId, int count) {
+            if (pouchCount(itemId) < count) return false;
+            int left = count;
+            for (PouchSlot s : pouch) {
+                if (left <= 0) break;
+                if (!s.empty() && s.itemId.equals(itemId)) {
+                    int take = Math.min(left, s.count);
+                    s.count -= take; left -= take;
+                    if (s.count <= 0) s.clear();
+                }
+            }
+            return true;
+        }
+
+        // ---------- Building slot ----------
+        /** Only block items are accepted by the MC layer (bucket rejected). */
+        public int buildingAdd(String itemId, int count) {
+            if (buildingCount > 0 && !buildingItemId.equals(itemId)) return count;
+            int put = Math.min(count, BUILDING_MAX - buildingCount);
+            if (put > 0) { buildingItemId = itemId; buildingCount += put; }
+            return count - put;
+        }
+        public boolean buildingTakeOne() {
+            if (buildingCount <= 0) return false;
+            if (--buildingCount <= 0) { buildingCount = 0; buildingItemId = ""; }
+            return true;
+        }
+
+        // ---------- Adjacency bonuses ----------
+        private Piece pieceAt(int x, int y) {
+            for (Piece p : pieces) {
+                if (!p.inGrid) continue;
+                for (int[] c : p.cells())
+                    if (p.x + c[0] == x && p.y + c[1] == y) return p;
+            }
+            return null;
+        }
+
+        /** Occupancy map built once per adjacency query instead of rescanning. */
+        private Map<Long, Piece> occupancyMap() {
+            Map<Long, Piece> map = new HashMap<>();
+            for (Piece p : pieces) {
+                if (!p.inGrid) continue;
+                for (int[] c : p.cells()) map.put(key(p.x + c[0], p.y + c[1]), p);
+            }
+            return map;
+        }
+
+        /** Materials whose bonus applies to this tool, incl. mirror copies. */
+        public List<Material> materialsFor(Piece tool) {
+            List<Material> out = new ArrayList<>();
+            if (!tool.inGrid) return out;
+            Map<Long, Piece> occ = occupancyMap();
+            Set<Integer> seen = new HashSet<>();
+            for (int[] c : tool.cells()) {
+                int cx = tool.x + c[0], cy = tool.y + c[1];
+                for (int dir : new int[]{-1, 1}) {   // left/right only
+                    Piece n = occ.get(key(cx + dir, cy));
+                    if (n == null || !seen.add(n.id)) continue;
+                    if (n.kind == PieceKind.MATERIAL) out.add(n.material);
+                    else if (n.kind == PieceKind.MIRROR) {
+                        // material - mirror - tool: copy the far material gain
+                        Piece far = occ.get(key(cx + dir * 2, cy));
+                        if (far != null && far.kind == PieceKind.MATERIAL && seen.add(far.id))
+                            out.add(far.material);
+                    }
+                }
+            }
+            return out;
+        }
+
+        /** Pieces of a kind touching any cell of this piece (4-direction). */
+        private List<Piece> neighboursOfKind(Piece piece, PieceKind kind) {
+            List<Piece> out = new ArrayList<>();
+            if (!piece.inGrid) return out;
+            Map<Long, Piece> occ = occupancyMap();
+            Set<Integer> seen = new HashSet<>();
+            int[][] dirs = {{-1,0},{1,0},{0,-1},{0,1}};
+            for (int[] c : piece.cells()) {
+                int cx = piece.x + c[0], cy = piece.y + c[1];
+                for (int[] dir : dirs) {
+                    Piece n = occ.get(key(cx + dir[0], cy + dir[1]));
+                    if (n != null && n.id != piece.id && n.kind == kind && seen.add(n.id))
+                        out.add(n);
+                }
+            }
+            return out;
+        }
+
+        public boolean gearAdjacent(Piece tool) {
+            return !neighboursOfKind(tool, PieceKind.GEAR).isEmpty();
+        }
+
+        public int cooldownReductionPercent(Piece tool) {
+            int pct = 0;
+            for (Material m : materialsFor(tool)) {
+                if (m == Material.COAL) pct += 20;       // supplement values
+                else if (m == Material.REDSTONE) pct += 15;
+            }
+            return Math.min(80, pct);
+        }
+
+        public int effectiveCooldown(Piece tool) {
+            double cd = tool.tier.baseCooldown(tool.kind);
+            cd *= (100 - cooldownReductionPercent(tool)) / 100.0;
+            cd *= 100.0 / (100 + speedBonusPercent);     // loop speed +5/+8 stacks
+            return Math.max(4, (int) Math.ceil(cd));
+        }
+
+        public int swordDamage(Piece sword) {
+            int dmg = sword.tier.swordDamage + bladeBonus;
+            for (Material m : materialsFor(sword)) {
+                if (m == Material.IRON) dmg += 2;
+                // Bone: supplement value. It must not grant XP, because
+                // XP only ever comes from absorbed XP orbs (hard rule).
+                else if (m == Material.BONE) dmg += 1;
+            }
+            return dmg;
+        }
+
+        /** Killing card heal per sword kill (supplement effect). */
+        public float killHealAmount() { return killingStacks * 1.0f; }
+
+        /**
+         * A tool triggered: every gear touching it makes the OTHER tools
+         * touching that gear cut their remaining cooldown by 2 seconds
+         * (perpetual gear: neighbouring tools reduce each other).
+         */
+        public void onToolTriggered(Piece tool) {
+            tool.cooldown = effectiveCooldown(tool);
+            Set<Integer> cut = new HashSet<>();
+            for (Piece gear : neighboursOfKind(tool, PieceKind.GEAR)) {
+                for (Piece other : neighboursOfKind(gear, PieceKind.SWORD)) cut.add(other.id);
+                for (Piece other : neighboursOfKind(gear, PieceKind.AXE)) cut.add(other.id);
+                for (Piece other : neighboursOfKind(gear, PieceKind.PICKAXE)) cut.add(other.id);
+                for (Piece other : neighboursOfKind(gear, PieceKind.SHOVEL)) cut.add(other.id);
+            }
+            for (Piece p : pieces)
+                if (p.id != tool.id && cut.contains(p.id))
+                    p.cooldown = Math.max(0, p.cooldown - 40);
+        }
+
+        public void tickCooldowns() {
+            tickCounter++;
+            for (Piece p : pieces) if (p.cooldown > 0) p.cooldown--;
+            // Hourglass: every 10s refresh cooldowns of neighbouring tools.
+            if (tickCounter % HOURGLASS_PERIOD_TICKS == 0) {
+                for (Piece h : pieces) {
+                    if (h.kind != PieceKind.HOURGLASS || !h.inGrid) continue;
+                    for (Piece p : pieces) {
+                        if (!p.inGrid || !p.isTool()) continue;
+                        if (neighboursOfKind(h, p.kind).contains(p)) p.cooldown = 0;
+                    }
+                }
+            }
+        }
+
+        /** Durability use with FRUGAL card; rng in [0,100). @return true if consumed */
+        public boolean useDurability(Piece tool, int rng) {
+            if (!tool.isTool() || tool.durability <= 0) return false;
+            if (rng < frugalPercent) return false;
+            tool.durability--;
+            return true;
+        }
+    }
+}

@@ -1,0 +1,407 @@
+package com.dafeiyu.puzzlebackpack.core;
+
+import com.dafeiyu.puzzlebackpack.core.Core.*;
+import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.*;
+
+import java.util.List;
+import java.util.function.Predicate;
+
+class CoreTest {
+
+    /** Force-pick a card by advancing the offer counter until it appears. */
+    private static boolean pick(BackpackData d, UpgradeCard card) {
+        for (int i = 0; i < 500; i++) {
+            d.pendingUpgrades = 1;
+            if (d.upgradeChoices().contains(card)) return d.chooseUpgrade(card);
+            d.offerCount++;
+        }
+        return false;
+    }
+
+    @Test void starterBoardIs9x6With15UnlockedAndRoom() {
+        BackpackData d = BackpackData.createStarter(42);
+        assertEquals(9, d.width()); assertEquals(6, d.height());
+        assertEquals(15, d.unlockedCount());
+        assertEquals(15, d.capacity());
+        assertTrue(d.occupiedCells() <= 12, "occupied=" + d.occupiedCells());
+        assertTrue(d.unlockedCount() - d.occupiedCells() >= 3);
+        assertTrue(d.gridPieces().stream().anyMatch(p -> p.kind == PieceKind.SWORD));
+        assertTrue(d.gridPieces().stream().anyMatch(p -> p.kind == PieceKind.AXE));
+        assertTrue(d.gridPieces().stream().anyMatch(p -> p.kind == PieceKind.PICKAXE));
+        // shovel starts in the tray, starter tools in grid occupy <= 12
+        assertTrue(d.trayPieces().stream().anyMatch(p -> p.kind == PieceKind.SHOVEL));
+        int toolCells = d.gridPieces().stream().filter(Piece::isTool)
+                .mapToInt(Piece::cellCount).sum();
+        assertTrue(toolCells <= 12, "toolCells=" + toolCells);
+        // every grid piece sits on unlocked cells
+        for (Piece p : d.gridPieces())
+            for (int[] c : p.cells()) assertTrue(d.isUnlocked(p.x + c[0], p.y + c[1]));
+    }
+
+    @Test void defaultTargetsPetOnPlayerOff() {
+        BackpackData d = BackpackData.createStarter(1);
+        assertTrue((d.autoTargetMask & Core.TARGET_HOSTILE) != 0);
+        assertTrue((d.autoTargetMask & Core.TARGET_NEUTRAL) != 0);
+        assertTrue((d.autoTargetMask & Core.TARGET_ANIMAL) != 0);
+        assertTrue((d.autoTargetMask & Core.TARGET_PET) != 0, "pet defaults on");
+        assertEquals(0, d.autoTargetMask & Core.TARGET_PLAYER, "player defaults off");
+    }
+
+    @Test void expansionCardGivesTrayPieceThenDragUnlocks() {
+        BackpackData d = BackpackData.createStarter(1);
+        int unlockedBefore = d.unlockedCount();
+        int trayPuzzleBefore = d.trayPuzzlePieces().size();
+        assertTrue(pick(d, UpgradeCard.BACKPACK));
+        assertEquals(unlockedBefore, d.unlockedCount(), "card alone unlocks nothing");
+        assertEquals(trayPuzzleBefore + 1, d.trayPuzzlePieces().size());
+        Piece piece = d.trayPuzzlePieces().get(d.trayPuzzlePieces().size() - 1);
+        assertEquals(2, piece.puzzleSize);
+        // cannot drop onto already-unlocked cells
+        assertFalse(d.canPlacePuzzle(piece, 2, 1, 0));
+        assertFalse(d.placePuzzlePiece(piece.id, 2, 1, 0));
+        // drag onto locked cells (top row) unlocks exactly those two
+        assertTrue(d.placePuzzlePiece(piece.id, 2, 0, 1)); // horizontal (2,0)(3,0)
+        assertEquals(unlockedBefore + 2, d.unlockedCount());
+        assertTrue(d.isUnlocked(2, 0) && d.isUnlocked(3, 0));
+        assertNull(d.byId(piece.id), "piece is consumed");
+    }
+
+    @Test void splitPuzzleThenPlaceSingles() {
+        BackpackData d = BackpackData.createStarter(1);
+        assertTrue(d.trayPuzzlePieces().isEmpty(), "video: puzzle tray starts at x0");
+        assertTrue(pick(d, UpgradeCard.BACKPACK));
+        Piece puzzle = d.trayPuzzlePieces().get(0);
+        assertEquals(2, puzzle.puzzleSize);
+        assertTrue(d.splitPuzzle(puzzle.id));
+        assertEquals(2, d.trayPuzzlePieces().size());
+        for (Piece p : List.copyOf(d.trayPuzzlePieces())) assertEquals(1, p.puzzleSize);
+        int before = d.unlockedCount();
+        Piece single = d.trayPuzzlePieces().get(0);
+        assertTrue(d.placePuzzlePiece(single.id, 0, 0, 0));
+        assertEquals(before + 1, d.unlockedCount());
+        // tools can never be split; 1-cell piece cannot split again
+        Piece sword = d.gridPieces().stream().filter(p -> p.kind == PieceKind.SWORD).findFirst().orElseThrow();
+        assertFalse(d.splitPuzzle(sword.id));
+        assertFalse(d.splitPuzzle(d.trayPuzzlePieces().get(0).id));
+    }
+
+    @Test void piecesCannotSitOnLockedCells() {
+        BackpackData d = BackpackData.createStarter(1);
+        Piece shovel = d.trayPieces().stream().filter(p -> p.kind == PieceKind.SHOVEL).findFirst().orElseThrow();
+        assertFalse(d.canPlace(shovel, 0, 0, 0), "top-left is locked");
+        assertFalse(d.movePiece(shovel.id, 7, 4, 0), "bottom-right is locked");
+        // the 3 free starter cells form the shovel shape (rotation 2 at 5,2)
+        boolean fits = false;
+        for (int r = 0; r < 4 && !fits; r++)
+            for (int y = 0; y < 6 && !fits; y++)
+                for (int x = 0; x < 9 && !fits; x++) fits = d.canPlace(shovel, x, y, r);
+        assertTrue(fits, "shovel fits into the free starter cells");
+    }
+
+    @Test void loopSpeedPlus5AndPlus8Stack() {
+        BackpackData d = BackpackData.createStarter(3);
+        Piece sword = d.gridPieces().stream().filter(p -> p.kind == PieceKind.SWORD).findFirst().orElseThrow();
+        int cd0 = d.effectiveCooldown(sword);
+        assertTrue(pick(d, UpgradeCard.LOOP_SPEED));
+        assertEquals(5, d.speedBonusPercent, "+5% not +50%");
+        assertTrue(pick(d, UpgradeCard.LOOP_SPEED));
+        assertEquals(10, d.speedBonusPercent, "stacks additively");
+        assertTrue(pick(d, UpgradeCard.LOOP_SPEED_8));
+        assertEquals(18, d.speedBonusPercent, "+8% version stacks too");
+        assertTrue(d.effectiveCooldown(sword) < cd0);
+        // exact formula: ceil(40 * 100/118) = 34
+        assertEquals(34, d.effectiveCooldown(sword));
+    }
+
+    @Test void vitalityCapsAt60AndLeavesPool() {
+        BackpackData d = BackpackData.createStarter(1);
+        assertEquals(20, d.maxHealth());
+        d.vitality = 19;
+        assertEquals(58, d.maxHealth());
+        assertTrue(pick(d, UpgradeCard.VITALITY));
+        assertEquals(60, d.maxHealth(), "three rows of hearts cap");
+        assertTrue(d.vitalityAtCap());
+        for (int i = 0; i < 50; i++) {
+            d.offerCount = i;
+            assertFalse(d.upgradeChoices().contains(UpgradeCard.VITALITY),
+                    "capped vitality must leave the pool");
+        }
+        d.vitality = 99; // legacy over-stack still caps
+        assertEquals(60, d.maxHealth());
+    }
+
+    @Test void expansionPityAfterTwoMisses() {
+        // Direct: pity counter at 2 guarantees expansion in the offer.
+        BackpackData d = BackpackData.createStarter(1);
+        d.choicesSinceExpansion = 2;
+        assertTrue(d.upgradeChoices().contains(UpgradeCard.BACKPACK));
+        // End-to-end: find a seed whose first two offers miss expansion,
+        // choose from both, third offer must contain it.
+        boolean verified = false;
+        for (long seed = 0; seed < 20000 && !verified; seed++) {
+            BackpackData t = BackpackData.createStarter(seed);
+            if (t.upgradeChoices().contains(UpgradeCard.BACKPACK)) continue;
+            BackpackData probe = BackpackData.createStarter(seed);
+            probe.offerCount = 1;
+            if (probe.upgradeChoices().contains(UpgradeCard.BACKPACK)) continue;
+            t.pendingUpgrades = 1;
+            UpgradeCard first = t.upgradeChoices().get(0);
+            assertTrue(t.chooseUpgrade(first));
+            assertEquals(1, t.choicesSinceExpansion);
+            t.pendingUpgrades = 1;
+            assertFalse(t.upgradeChoices().contains(UpgradeCard.BACKPACK));
+            assertTrue(t.chooseUpgrade(t.upgradeChoices().get(0)));
+            assertEquals(2, t.choicesSinceExpansion);
+            assertTrue(t.upgradeChoices().contains(UpgradeCard.BACKPACK),
+                    "third offer is pity-guaranteed");
+            verified = true;
+        }
+        assertTrue(verified, "expected a seed with two expansion misses");
+    }
+
+    @Test void expansionLeavesPoolWhenBoardFull() {
+        BackpackData d = BackpackData.createStarter(1);
+        d.unlockFirstCells(54);
+        assertEquals(54, d.unlockedCount());
+        assertFalse(d.upgradeChoices().contains(UpgradeCard.BACKPACK));
+        // tray puzzle cells also count towards full
+        BackpackData e = BackpackData.createStarter(1);
+        assertTrue(pick(e, UpgradeCard.BACKPACK)); // 2 tray cells
+        e.unlockFirstCells(52);
+        assertEquals(2, e.trayPuzzleCells());
+        assertFalse(e.upgradeChoices().contains(UpgradeCard.BACKPACK));
+    }
+
+    @Test void shovelIsToolWithSmallTShapeAndModeCycle() {
+        Piece shovel = new Piece(1, PieceKind.SHOVEL);
+        assertTrue(shovel.isTool());
+        assertEquals(3, shovel.cellCount(), "small T = 3 cells");
+        assertEquals(ToolTier.WOOD.shovelCd, ToolTier.WOOD.baseCooldown(PieceKind.SHOVEL));
+        BackpackData d = BackpackData.createStarter(1);
+        Piece s = d.trayPieces().stream().filter(p -> p.kind == PieceKind.SHOVEL).findFirst().orElseThrow();
+        assertEquals(ToolMode.AUTO, s.mode);
+        assertTrue(d.cycleToolMode(s.id)); assertEquals(ToolMode.MANUAL, s.mode);
+        assertTrue(d.cycleToolMode(s.id)); assertEquals(ToolMode.DISABLED, s.mode);
+        assertEquals("X", s.mode.letter);
+        assertTrue(d.cycleToolMode(s.id)); assertEquals(ToolMode.AUTO, s.mode);
+        // non-tools have no mode cycle (right-click puzzle splits instead)
+        assertTrue(pick(d, UpgradeCard.BACKPACK));
+        Piece puzzle = d.trayPuzzlePieces().get(0);
+        assertFalse(d.cycleToolMode(puzzle.id));
+    }
+
+    @Test void materialStacksInOneCellWithCount() {
+        BackpackData d = BackpackData.createStarter(1);
+        Piece coal = d.addMaterialCount(Material.COAL, "minecraft:coal", 45);
+        assertEquals(46, coal.count, "starter coal 1 + 45 merges to x46");
+        long coalPieces = d.pieces.stream()
+                .filter(p -> p.kind == PieceKind.MATERIAL && p.material == Material.COAL).count();
+        assertEquals(1, coalPieces, "one cell only");
+        Piece iron = d.addMaterialCount(Material.IRON, "minecraft:iron_ingot", 3);
+        assertEquals(4, iron.count);
+    }
+
+    @Test void hourglassRefreshesNeighboursEvery10Seconds() {
+        BackpackData d = new BackpackData();
+        d.initialized = true;
+        d.unlockStarterShape();
+        Piece sword = new Piece(1, PieceKind.SWORD); sword.inGrid = true; sword.x = 2; sword.y = 1;
+        Piece glass = new Piece(2, PieceKind.HOURGLASS); glass.inGrid = true; glass.x = 3; glass.y = 1;
+        Piece axe = new Piece(3, PieceKind.AXE); axe.inGrid = true; axe.x = 5; axe.y = 1;
+        d.pieces.addAll(List.of(sword, glass, axe));
+        sword.cooldown = 100; axe.cooldown = 100;
+        for (int i = 0; i < 199; i++) d.tickCooldowns();
+        assertEquals(0, sword.cooldown, "199 ticks of decay already zeroed 100");
+        sword.cooldown = 50; axe.cooldown = 50;
+        d.tickCooldowns(); // tick 200: hourglass fires
+        assertEquals(0, sword.cooldown, "neighbour refreshed");
+        assertEquals(49, axe.cooldown, "non-neighbour only decays");
+        // hourglass card delivers the piece
+        BackpackData e = BackpackData.createStarter(5);
+        assertTrue(pick(e, UpgradeCard.HOURGLASS));
+        assertTrue(e.trayPieces().stream().anyMatch(p -> p.kind == PieceKind.HOURGLASS));
+    }
+
+    @Test void gearMakesNeighbouringToolsCutEachOther() {
+        BackpackData d = BackpackData.createStarter(1);
+        d.pieces.clear();
+        Piece s = new Piece(1, PieceKind.SWORD); s.inGrid = true; s.x = 2; s.y = 1;
+        Piece g = new Piece(2, PieceKind.GEAR); g.inGrid = true; g.x = 3; g.y = 1;
+        Piece a = new Piece(3, PieceKind.AXE); a.inGrid = true; a.x = 4; a.y = 1; a.cooldown = 100;
+        Piece far = new Piece(4, PieceKind.PICKAXE); far.inGrid = true; far.x = 2; far.y = 3;
+        far.cooldown = 100;
+        d.pieces.addAll(List.of(s, g, a, far));
+        d.onToolTriggered(s);
+        assertEquals(60, a.cooldown, "100 - 40 ticks (2s) via shared gear");
+        assertEquals(100, far.cooldown, "tool not touching the gear is untouched");
+        assertTrue(s.cooldown > 0);
+    }
+
+    @Test void killingCardLateAndSupplementEffect() {
+        BackpackData d = BackpackData.createStarter(9);
+        assertEquals(0, d.killHealAmount());
+        for (int i = 0; i < 100; i++) {
+            d.offerCount = i;
+            assertFalse(d.upgradeChoices().contains(UpgradeCard.KILLING),
+                    "killing is a late card, gated by level");
+        }
+        d.level = Core.KILLING_MIN_LEVEL;
+        assertTrue(pick(d, UpgradeCard.KILLING));
+        assertEquals(1, d.killingStacks);
+        assertEquals(1.0f, d.killHealAmount());
+        // killing/bone never grant XP: orbs only (user hard requirement)
+        assertEquals(0, d.xp);
+    }
+
+    @Test void xpOnlyFromOrbsRisingThresholds() {
+        BackpackData d = BackpackData.createStarter(1);
+        assertEquals(20, d.xpForNextLevel());
+        assertEquals(0, d.addExperienceFromOrb(19));
+        assertEquals(1, d.level); assertEquals(0, d.pendingUpgrades);
+        assertEquals(1, d.addExperienceFromOrb(1));
+        assertEquals(2, d.level); assertEquals(1, d.pendingUpgrades);
+        assertEquals(30, d.xpForNextLevel());
+        assertEquals(2, d.addExperienceFromOrb(70)); // 30 + 40
+        assertEquals(4, d.level); assertEquals(50, d.xpForNextLevel());
+    }
+
+    @Test void pouchIsRealSixSlotsAndFullLeavesRemainder() {
+        BackpackData d = BackpackData.createStarter(1);
+        assertEquals(0, d.pouchAdd("minecraft:cobblestone", 64, 64));
+        assertEquals(0, d.pouchAdd("minecraft:dirt", 64, 64));
+        d.pouchAdd("minecraft:stone", 64, 64);
+        d.pouchAdd("minecraft:sand", 64, 64);
+        d.pouchAdd("minecraft:gravel", 64, 64);
+        d.pouchAdd("minecraft:oak_log", 64, 64);
+        assertEquals(10, d.pouchAdd("minecraft:apple", 10, 64));
+        assertEquals(5, d.pouchAdd("minecraft:cobblestone", 5, 64));
+        assertFalse(d.pouchCanFit("minecraft:apple", 1, 64));
+        assertTrue(d.pouchConsume("minecraft:dirt", 64));
+        assertTrue(d.pouchCanFit("minecraft:apple", 10, 64));
+        assertEquals(0, d.pouchAdd("minecraft:apple", 10, 64));
+    }
+
+    @Test void repairCardOnlyWhenSomethingDamaged() {
+        BackpackData d = BackpackData.createStarter(5);
+        for (int i = 0; i < 200; i++) {
+            d.offerCount = i;
+            assertFalse(d.upgradeChoices().contains(UpgradeCard.REPAIR),
+                    "no dead repair card at full durability");
+        }
+        Piece sword = d.gridPieces().stream().filter(p -> p.kind == PieceKind.SWORD)
+                .findFirst().orElseThrow();
+        sword.durability -= 10;
+        assertTrue(pick(d, UpgradeCard.REPAIR));
+        assertEquals(sword.maxDurability, sword.durability);
+    }
+
+    @Test void pouchPreservesToolDurability() {
+        BackpackData d = BackpackData.createStarter(1);
+        assertEquals(0, d.pouchAdd("minecraft:iron_sword", 1, 1, 37));
+        PouchSlot slot = null;
+        for (PouchSlot s : d.pouch) if (!s.empty()) slot = s;
+        assertNotNull(slot);
+        assertEquals(37, slot.durability, "worn tool does not come back full");
+        assertTrue(d.pouchConsume("minecraft:iron_sword", 1));
+        assertTrue(slot.empty());
+        assertEquals(-1, slot.durability);
+    }
+
+    @Test void rerollCostsTwoGoldFromPouch() {
+        BackpackData d = BackpackData.createStarter(7);
+        d.pendingUpgrades = 1;
+        assertFalse(d.reroll());
+        d.pouchAdd("minecraft:gold_ingot", 2, 64);
+        assertTrue(d.reroll());
+        assertEquals(0, d.pouchCount("minecraft:gold_ingot"));
+        assertEquals(3, d.upgradeChoices().size());
+    }
+
+    @Test void placementCollisionAndBounds() {
+        BackpackData d = BackpackData.createStarter(1);
+        Piece sword = d.gridPieces().stream().filter(p -> p.kind == PieceKind.SWORD).findFirst().orElseThrow();
+        assertFalse(d.canPlace(sword, 3, 1, 0), "axe occupies there");
+        assertTrue(d.canPlace(sword, 2, 1, 0), "its own cells");
+        assertTrue(d.canPlace(sword, 5, 3, 1), "horizontal in free bottom cells (5,3)(6,3)");
+    }
+
+    @Test void materialAndMirrorBonuses() {
+        BackpackData d = new BackpackData();
+        d.initialized = true;
+        d.unlockStarterShape();
+        Piece iron = new Piece(1, PieceKind.MATERIAL); iron.material = Material.IRON;
+        iron.inGrid = true; iron.x = 2; iron.y = 1;
+        Piece mirror = new Piece(2, PieceKind.MIRROR); mirror.inGrid = true; mirror.x = 3; mirror.y = 1;
+        Piece sword = new Piece(3, PieceKind.SWORD); sword.inGrid = true; sword.x = 4; sword.y = 1;
+        d.pieces.addAll(List.of(iron, mirror, sword));
+        // iron -> mirror -> sword: +2 damage copied through mirror
+        assertEquals(ToolTier.WOOD.swordDamage + 2, d.swordDamage(sword));
+        mirror.x = 6;
+        iron.x = 3;
+        assertEquals(ToolTier.WOOD.swordDamage + 2, d.swordDamage(sword), "direct adjacency");
+        iron.x = 4; iron.y = 3;
+        assertEquals(ToolTier.WOOD.swordDamage, d.swordDamage(sword),
+                "vertical adjacency must not count for materials");
+    }
+
+    @Test void cardsReallyApply() {
+        BackpackData d = BackpackData.createStarter(3);
+        Predicate<UpgradeCard> pickCard = card -> pick(d, card);
+        assertTrue(pickCard.test(UpgradeCard.VITALITY)); assertEquals(1, d.vitality);
+        assertTrue(pickCard.test(UpgradeCard.BLADE)); assertEquals(2, d.bladeBonus);
+        assertTrue(pickCard.test(UpgradeCard.MINER)); assertEquals(1, d.minerBonus);
+        assertTrue(pickCard.test(UpgradeCard.HARVEST)); assertEquals(1, d.harvestBonus);
+        assertTrue(pickCard.test(UpgradeCard.FRUGAL)); assertEquals(20, d.frugalPercent);
+        Piece sword = d.gridPieces().stream().filter(p -> p.kind == PieceKind.SWORD).findFirst().orElseThrow();
+        sword.durability = 1;
+        assertTrue(pickCard.test(UpgradeCard.REPAIR));
+        assertEquals(sword.maxDurability, sword.durability);
+        int tray = d.trayPieces().size();
+        assertTrue(pickCard.test(UpgradeCard.GEAR));
+        assertEquals(tray + 1, d.trayPieces().size());
+        assertTrue(pickCard.test(UpgradeCard.MIRROR));
+        assertEquals(tray + 2, d.trayPieces().size());
+    }
+
+    @Test void buildingSlotCapAndTake() {
+        BackpackData d = BackpackData.createStarter(1);
+        assertEquals(36, d.buildingAdd("minecraft:cobblestone", 100));
+        assertEquals(64, d.buildingCount);
+        assertEquals(5, d.buildingAdd("minecraft:dirt", 5), "different block rejected while occupied");
+        assertTrue(d.buildingTakeOne());
+        assertEquals(63, d.buildingCount);
+    }
+
+    @Test void legacyCapacityFoldsIntoUnlockedCount() {
+        assertEquals(0, Core.stageFromLegacyCapacity(15));
+        assertEquals(2, Core.stageFromLegacyCapacity(30));
+        assertEquals(5, Core.stageFromLegacyCapacity(54));
+        BackpackData d = new BackpackData();
+        d.unlockFirstCells(20);
+        assertEquals(20, d.unlockedCount(), "capacity folds to exact unlocked count");
+        d.unlockFirstCells(15);
+        assertEquals(15, d.unlockedCount());
+        assertTrue(d.isUnlocked(2, 1) && d.isUnlocked(6, 3), "starter shape first");
+        d.unlockRectangle(5, 3);
+        assertEquals(15, d.unlockedCount());
+        assertTrue(d.isUnlocked(0, 0) && d.isUnlocked(4, 2), "legacy rectangle anchored at origin");
+        // bitmask round-trip (network/save sync of unlocked cells)
+        long mask = d.unlockedMask();
+        BackpackData e = new BackpackData();
+        e.setUnlockedMask(mask);
+        assertEquals(15, e.unlockedCount());
+        assertEquals(mask, e.unlockedMask());
+    }
+
+    @Test void frugalSavesDurability() {
+        BackpackData d = BackpackData.createStarter(1);
+        d.frugalPercent = 20;
+        Piece sword = d.gridPieces().stream().filter(p -> p.kind == PieceKind.SWORD).findFirst().orElseThrow();
+        int before = sword.durability;
+        assertFalse(d.useDurability(sword, 10));
+        assertEquals(before, sword.durability);
+        assertTrue(d.useDurability(sword, 50));
+        assertEquals(before - 1, sword.durability);
+    }
+}

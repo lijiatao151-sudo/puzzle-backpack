@@ -1,0 +1,411 @@
+package com.dafeiyu.puzzlebackpack.server;
+
+import com.dafeiyu.puzzlebackpack.core.Core;
+import com.dafeiyu.puzzlebackpack.core.Core.*;
+import com.dafeiyu.puzzlebackpack.network.ModNetwork;
+import com.dafeiyu.puzzlebackpack.storage.PlayerData;
+import com.dafeiyu.puzzlebackpack.util.PieceItems;
+import net.minecraft.core.BlockPos;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.tags.BlockTags;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.InteractionResult;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.TamableAnimal;
+import net.minecraft.world.entity.animal.Animal;
+import net.minecraft.world.entity.item.ItemEntity;
+import net.minecraft.world.entity.monster.Enemy;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.item.BlockItem;
+import net.minecraft.world.item.BucketItem;
+import net.minecraft.world.food.FoodProperties;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.context.BlockPlaceContext;
+import net.minecraft.world.item.context.UseOnContext;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.BlockHitResult;
+import net.minecraftforge.event.TickEvent;
+import net.minecraftforge.event.entity.EntityJoinLevelEvent;
+import net.minecraftforge.event.entity.living.LivingDropsEvent;
+import net.minecraftforge.event.entity.player.EntityItemPickupEvent;
+import net.minecraftforge.event.entity.player.PlayerEvent;
+import net.minecraftforge.event.entity.player.AttackEntityEvent;
+import net.minecraftforge.event.entity.player.PlayerInteractEvent;
+import net.minecraftforge.event.entity.player.PlayerXpEvent;
+import net.minecraftforge.event.level.BlockEvent;
+import net.minecraftforge.eventbus.api.SubscribeEvent;
+import net.minecraftforge.registries.ForgeRegistries;
+
+import java.util.*;
+
+/**
+ * Server runtime: auto sword (AUTO mode only, manual sword on player
+ * attack), strict sword/axe/pickaxe/shovel division, auto-eat from the
+ * grid only (any edible), drops into the pouch, XP-orb levelling,
+ * building-slot placement, offhand bucket manual use, death persistence.
+ * Auto-attack hits cap the target's invulnerable time at 10 ticks (~0.5s).
+ */
+public class RuntimeEvents {
+    private final Random rng = new Random();
+    private static final class LastBreak {
+        final BlockPos pos; final PieceKind kind; final long tick; final BlockState state;
+        boolean bonusDone;
+        LastBreak(BlockPos pos, PieceKind kind, long tick, BlockState state) {
+            this.pos = pos; this.kind = kind; this.tick = tick; this.state = state;
+        }
+    }
+    private final Map<UUID, LastBreak> lastBreak = new HashMap<>();
+
+    // ---------- lifecycle ----------
+    @SubscribeEvent
+    public void onLogin(PlayerEvent.PlayerLoggedInEvent e) {
+        if (e.getEntity() instanceof ServerPlayer sp) {
+            PlayerData.get(sp);
+            ServerActions.applyVitality(sp);
+            ServerActions.syncAndSave(sp);
+        }
+    }
+
+    @SubscribeEvent
+    public void onLogout(PlayerEvent.PlayerLoggedOutEvent e) {
+        if (e.getEntity() instanceof ServerPlayer sp) PlayerData.onLogout(sp);
+    }
+
+    @SubscribeEvent
+    public void onClone(PlayerEvent.Clone e) {
+        if (e.getOriginal() instanceof ServerPlayer orig && e.getEntity() instanceof ServerPlayer clone) {
+            PlayerData.onClone(orig, clone);
+        }
+    }
+
+    @SubscribeEvent
+    public void onRespawn(PlayerEvent.PlayerRespawnEvent e) {
+        if (e.getEntity() instanceof ServerPlayer sp) {
+            ServerActions.applyVitality(sp);
+            ServerActions.syncAndSave(sp);
+        }
+    }
+
+    @SubscribeEvent
+    public void onDimension(PlayerEvent.PlayerChangedDimensionEvent e) {
+        if (e.getEntity() instanceof ServerPlayer sp) ServerActions.syncAndSave(sp);
+    }
+
+    // ---------- XP orbs only ----------
+    @SubscribeEvent
+    public void onXpPickup(PlayerXpEvent.PickupXp e) {
+        if (e.getEntity() instanceof ServerPlayer sp) {
+            BackpackData d = PlayerData.get(sp);
+            int gained = d.addExperienceFromOrb(e.getOrb().value);
+            // XP bar must move immediately; persist only on level-up
+            // (logout/clone saves cover the rest).
+            if (gained > 0) ServerActions.syncAndSave(sp);
+            else ModNetwork.sync(sp);
+        }
+    }
+
+    // ---------- drops into the pouch ----------
+    @SubscribeEvent
+    public void onPickup(EntityItemPickupEvent e) {
+        if (!(e.getEntity() instanceof ServerPlayer sp) || sp.isCreative()) return;
+        ItemEntity entity = e.getItem();
+        ItemStack stack = entity.getItem();
+        int before = stack.getCount();
+        int remainder = ServerActions.routeStackNoDrop(sp, stack);
+        e.setCanceled(true); // never into the vanilla inventory
+        if (remainder <= 0) {
+            entity.discard();
+        } else {
+            stack.setCount(remainder);
+            entity.setItem(stack);
+            entity.setPickUpDelay(20);
+        }
+        if (remainder < before) ServerActions.syncAndSave(sp); // pouch full: no churn
+    }
+
+    @SubscribeEvent
+    public void onLivingDrops(LivingDropsEvent e) {
+        Entity killer = e.getSource().getEntity();
+        if (!(killer instanceof ServerPlayer sp) || sp.isCreative()) return;
+        Iterator<ItemEntity> it = e.getDrops().iterator();
+        boolean changed = false;
+        while (it.hasNext()) {
+            ItemEntity drop = it.next();
+            int before = drop.getItem().getCount();
+            int remainder = ServerActions.routeStackNoDrop(sp, drop.getItem());
+            if (remainder < before) changed = true;
+            if (remainder <= 0) it.remove();
+            else drop.getItem().setCount(remainder);
+        }
+        if (changed) ServerActions.syncAndSave(sp);
+    }
+
+    // Forge 1.20.1 has no BlockDropsEvent: route block drops to the pouch
+    // when the drop entity spawns near a just-broken block (see onJoin).
+    private void routeBlockDrop(ServerPlayer sp, LastBreak lb, ItemEntity drop) {
+        BackpackData d = PlayerData.get(sp);
+        ItemStack mainDrop = drop.getItem().copy();
+        int remainder = ServerActions.routeStackNoDrop(sp, drop.getItem());
+        if (remainder <= 0) drop.discard();
+        else drop.getItem().setCount(remainder);
+        // New cards: MINER +1 ore drop, HARVEST +1 log drop (supplement).
+        if (!lb.bonusDone && !mainDrop.isEmpty()) {
+            lb.bonusDone = true;
+            int bonus = 0;
+            if (lb.kind == PieceKind.PICKAXE && isOre(lb.state)) bonus = d.minerBonus;
+            if (lb.kind == PieceKind.AXE && lb.state.is(BlockTags.LOGS)) bonus = d.harvestBonus;
+            if (bonus > 0) {
+                ItemStack extra = mainDrop.copy();
+                extra.setCount(bonus);
+                ServerActions.routeStack(sp, extra);
+            }
+        }
+        ServerActions.syncAndSave(sp);
+    }
+
+    private boolean isOre(BlockState state) {
+        String path = ForgeRegistries.BLOCKS.getKey(state.getBlock()).getPath();
+        return path.endsWith("_ore") || path.equals("ancient_debris");
+    }
+
+    // ---------- strict tool division ----------
+    private PieceKind requiredKind(BlockState state) {
+        if (state.is(BlockTags.MINEABLE_WITH_AXE)) return PieceKind.AXE;
+        if (state.is(BlockTags.MINEABLE_WITH_PICKAXE)) return PieceKind.PICKAXE;
+        if (state.is(BlockTags.MINEABLE_WITH_SHOVEL)) return PieceKind.SHOVEL;
+        return null;
+    }
+
+    private Piece readyTool(BackpackData d, PieceKind kind) {
+        Piece best = null;
+        for (Piece p : d.gridPieces()) {
+            if (p.kind == kind && !p.broken() && p.cooldown <= 0 && p.mode != ToolMode.DISABLED) {
+                if (best == null || p.tier.ordinal() > best.tier.ordinal()) best = p;
+            }
+        }
+        return best;
+    }
+
+    private Piece anyTool(BackpackData d, PieceKind kind) {
+        Piece best = null;
+        for (Piece p : d.gridPieces()) {
+            if (p.kind == kind && !p.broken() && p.mode != ToolMode.DISABLED) {
+                if (best == null || p.tier.ordinal() > best.tier.ordinal()) best = p;
+            }
+        }
+        return best;
+    }
+
+    @SubscribeEvent
+    public void onBreakSpeed(PlayerEvent.BreakSpeed e) {
+        if (!(e.getEntity() instanceof ServerPlayer sp) || sp.isCreative()) return;
+        PieceKind kind = requiredKind(e.getState());
+        if (kind == null) return;
+        BackpackData d = PlayerData.get(sp);
+        Piece tool = readyTool(d, kind);
+        if (tool != null) e.setNewSpeed(tool.tier.mineSpeed);
+        else e.setNewSpeed(Math.max(0.2f, e.getOriginalSpeed() * 0.25f));
+    }
+
+    @SubscribeEvent
+    public void onHarvestCheck(PlayerEvent.HarvestCheck e) {
+        if (!(e.getEntity() instanceof ServerPlayer sp) || sp.isCreative()) return;
+        BlockState state = e.getTargetBlock();
+        PieceKind kind = requiredKind(state);
+        if (kind == null) return;
+        int needed = state.is(BlockTags.NEEDS_DIAMOND_TOOL) ? 3
+                : state.is(BlockTags.NEEDS_IRON_TOOL) ? 2
+                : state.is(BlockTags.NEEDS_STONE_TOOL) ? 1 : 0;
+        BackpackData d = PlayerData.get(sp);
+        Piece tool = anyTool(d, kind);
+        e.setCanHarvest(tool != null && tool.tier.ordinal() >= needed);
+    }
+
+    @SubscribeEvent
+    public void onBlockBreak(BlockEvent.BreakEvent e) {
+        if (!(e.getPlayer() instanceof ServerPlayer sp) || sp.isCreative()) return;
+        PieceKind kind = requiredKind(e.getState());
+        if (kind == null) return;
+        BackpackData d = PlayerData.get(sp);
+        // Even on cooldown the tool is consumed/triggered, otherwise slow
+        // hand-mining would bypass cooldown and durability entirely.
+        Piece tool = readyTool(d, kind);
+        if (tool == null) tool = anyTool(d, kind);
+        lastBreak.put(sp.getUUID(), new LastBreak(e.getPos(), kind, sp.level().getGameTime(), e.getState()));
+        if (tool != null) {
+            d.useDurability(tool, rng.nextInt(100));
+            d.onToolTriggered(tool);
+            d.totalBlocks++;
+            ServerActions.syncAndSave(sp);
+        }
+    }
+
+    // ---------- building slot placement (B toggle, right-click like main hand) ----------
+    @SubscribeEvent
+    public void onRightClickBlock(PlayerInteractEvent.RightClickBlock e) {
+        if (!(e.getEntity() instanceof ServerPlayer sp) || sp.isCreative()) return;
+        BackpackData d = PlayerData.get(sp);
+        // A bucket in the offhand is manual-use: let vanilla handle it.
+        if (sp.getOffhandItem().getItem() instanceof BucketItem) return;
+        if (!d.buildingMode || d.buildingCount <= 0) return;
+        ItemStack probe = PieceItems.stackOf(d.buildingItemId, 1);
+        if (!(probe.getItem() instanceof BlockItem)) return; // bucket can never be here
+        BlockHitResult hit = e.getHitVec();
+        UseOnContext ctx = new UseOnContext(sp, InteractionHand.MAIN_HAND, hit);
+        InteractionResult result = probe.useOn(new BlockPlaceContext(ctx));
+        if (result.consumesAction()) {
+            d.buildingTakeOne();
+            e.setCanceled(true);
+            e.setCancellationResult(InteractionResult.SUCCESS);
+            ServerActions.syncAndSave(sp);
+        }
+    }
+
+    // ---------- per-tick runtime ----------
+    @SubscribeEvent
+    public void onPlayerTick(TickEvent.PlayerTickEvent e) {
+        if (e.phase != TickEvent.Phase.END || !(e.player instanceof ServerPlayer sp)) return;
+        BackpackData d = PlayerData.get(sp);
+        d.tickCooldowns();
+        if (sp.isCreative() || sp.isSpectator()) return;
+        long time = sp.level().getGameTime();
+        boolean dirty = false;
+
+        // Auto sword (video: sword fights by itself, AUTO mode only)
+        if (time % 2 == 0) {
+            LivingEntity target = null;
+            boolean searched = false;
+            for (Piece sword : d.gridPieces()) {
+                if (sword.kind != PieceKind.SWORD || sword.broken() || sword.cooldown > 0
+                        || sword.mode != ToolMode.AUTO) continue;
+                if (!searched) { target = findTarget(sp, d); searched = true; }
+                if (target == null) break;
+                if (!target.isAlive()) { target = findTarget(sp, d); if (target == null) break; }
+                swordHit(sp, d, sword, target);
+                dirty = true;
+            }
+        }
+
+        // Auto-eat food placed in the grid only (pouch food is never eaten,
+        // and no pickiness: any edible, spider eye included, effects apply)
+        if (time % 20 == 0 && sp.getFoodData().getFoodLevel() <= 14) {
+            for (Piece p : new ArrayList<>(d.gridPieces())) {
+                if (p.kind == PieceKind.FOOD) {
+                    sp.getFoodData().eat(p.nutrition, p.saturation / Math.max(1, p.nutrition) / 2.0f);
+                    FoodProperties food = PieceItems.stackOf(p.itemId, 1)
+                            .getItem().getFoodProperties();
+                    if (food != null) {
+                        for (var effect : food.getEffects()) {
+                            if (rng.nextFloat() < effect.getSecond())
+                                sp.addEffect(new net.minecraft.world.effect.MobEffectInstance(effect.getFirst()));
+                        }
+                    }
+                    d.pieces.remove(p);
+                    d.totalEaten++;
+                    dirty = true;
+                    break;
+                }
+            }
+        }
+
+        // Sweep anything that landed in the vanilla inventory into the pouch.
+        if (time % 20 == 0) {
+            for (int i = 0; i < 36; i++) {
+                ItemStack stack = sp.getInventory().getItem(i);
+                if (!stack.isEmpty()) {
+                    ServerActions.routeStack(sp, stack.copy());
+                    sp.getInventory().setItem(i, ItemStack.EMPTY);
+                    dirty = true;
+                }
+            }
+        }
+
+        if (dirty) {
+            ServerActions.syncAndSave(sp);
+        } else if (time % 20 == 0) {
+            ModNetwork.sync(sp);   // heartbeat sync, no save churn
+        } else if (time % 4 == 0 && d.gridPieces().stream()
+                .anyMatch(p -> p.isTool() && p.cooldown > 0)) {
+            ModNetwork.sync(sp);   // smooth HUD cooldown bars, no save churn
+        }
+    }
+
+    /** One sword hit: damage, ~0.5s invulnerable cap, durability, cooldown, kill rewards. */
+    private void swordHit(ServerPlayer sp, BackpackData d, Piece sword, LivingEntity target) {
+        boolean wasAlive = target.isAlive();
+        if (!target.hurt(sp.damageSources().playerAttack(sp), d.swordDamage(sword)))
+            return; // invulnerable/blocked: no durability or cooldown spent
+        // Shorten the vanilla 1s invulnerable window to about 0.5s.
+        if (target.invulnerableTime > 10) target.invulnerableTime = 10;
+        d.useDurability(sword, rng.nextInt(100));
+        d.onToolTriggered(sword);
+        if (wasAlive && !target.isAlive()) {
+            d.totalKills++;
+            float heal = d.killHealAmount();   // killing card (supplement)
+            if (heal > 0) sp.heal(heal);
+        }
+    }
+
+    /** MANUAL sword: swings when the player attacks, never by itself. */
+    @SubscribeEvent
+    public void onAttackEntity(AttackEntityEvent e) {
+        if (!(e.getEntity() instanceof ServerPlayer sp) || sp.isCreative()) return;
+        if (!(e.getTarget() instanceof LivingEntity target) || !target.isAlive()) return;
+        BackpackData d = PlayerData.get(sp);
+        for (Piece sword : d.gridPieces()) {
+            if (sword.kind == PieceKind.SWORD && !sword.broken() && sword.cooldown <= 0
+                    && sword.mode == ToolMode.MANUAL) {
+                swordHit(sp, d, sword, target);
+                e.setCanceled(true);   // no extra vanilla fist damage
+                ServerActions.syncAndSave(sp);
+                return;
+            }
+        }
+    }
+
+    private LivingEntity findTarget(ServerPlayer sp, BackpackData d) {
+        AABB box = sp.getBoundingBox().inflate(5.5, 3.0, 5.5);
+        LivingEntity best = null;
+        double bestDist = Double.MAX_VALUE;
+        for (LivingEntity e : sp.level().getEntitiesOfClass(LivingEntity.class, box)) {
+            if (e == sp || !e.isAlive() || e.isSpectator()) continue;
+            // The pet toggle is about other pets; never attack your own.
+            if (e instanceof TamableAnimal t && sp.getUUID().equals(t.getOwnerUUID())) continue;
+            int cat = category(e, sp);
+            if (cat == 0 || (d.autoTargetMask & cat) == 0) continue;
+            if (!sp.hasLineOfSight(e)) continue;
+            double dist = sp.distanceToSqr(e);
+            if (dist < bestDist) { bestDist = dist; best = e; }
+        }
+        return best;
+    }
+
+    private int category(LivingEntity e, ServerPlayer sp) {
+        if (e instanceof Player) return Core.TARGET_PLAYER;
+        if (e instanceof TamableAnimal t && t.isTame()) return Core.TARGET_PET;
+        if (e instanceof Enemy) return Core.TARGET_HOSTILE;
+        if (e instanceof Animal) return Core.TARGET_ANIMAL;
+        return Core.TARGET_NEUTRAL;
+    }
+
+    @SubscribeEvent
+    public void onJoin(EntityJoinLevelEvent e) {
+        if (e.getLevel().isClientSide()) return;
+        if (!(e.getEntity() instanceof ItemEntity drop)) return;
+        long now = e.getLevel().getGameTime();
+        if (lastBreak.size() > 64) lastBreak.values().removeIf(lb -> now - lb.tick > 100);
+        for (Map.Entry<UUID, LastBreak> en : lastBreak.entrySet()) {
+            LastBreak lb = en.getValue();
+            if (now - lb.tick > 5) continue;
+            if (drop.blockPosition().distSqr(lb.pos) > 4) continue;
+            if (e.getLevel() instanceof net.minecraft.server.level.ServerLevel sl
+                    && sl.getPlayerByUUID(en.getKey()) instanceof ServerPlayer sp
+                    && !sp.isCreative()) {
+                routeBlockDrop(sp, lb, drop);
+                return;
+            }
+        }
+    }
+}

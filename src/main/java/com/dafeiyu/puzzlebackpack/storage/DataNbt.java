@@ -1,0 +1,169 @@
+package com.dafeiyu.puzzlebackpack.storage;
+
+import com.dafeiyu.puzzlebackpack.core.Core;
+import com.dafeiyu.puzzlebackpack.core.Core.*;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.ListTag;
+import net.minecraft.nbt.Tag;
+
+/**
+ * NBT (de)serialization of BackpackData, incl. legacy migration.
+ * v3: unlocked-cell bitmask on the 9x6 board, tray puzzle pieces, tool
+ * modes, material counts, expansion pity, killing stacks.
+ * v2 (rectangle stage) and v1 (capacity number) saves are folded into an
+ * unlocked-cell count; old +50% loop-speed stacks become +5% stacks and
+ * the pet target default is switched on.
+ */
+public final class DataNbt {
+    public static final int VERSION = 3;
+    private DataNbt() {}
+
+    public static CompoundTag write(BackpackData d) {
+        CompoundTag t = new CompoundTag();
+        t.putInt("Version", VERSION);
+        t.putBoolean("Initialized", d.initialized);
+        t.putInt("Level", d.level);
+        t.putInt("Xp", d.xp);
+        t.putInt("Pending", d.pendingUpgrades);
+        t.putLong("UnlockedMask", d.unlockedMask());
+        t.putInt("Capacity", d.unlockedCount());   // downgrade/legacy readers
+        t.putInt("Stage", Core.stageFromLegacyCapacity(d.unlockedCount()));
+        t.putInt("SpeedBonus", d.speedBonusPercent);
+        t.putInt("Vitality", d.vitality);
+        t.putInt("Blade", d.bladeBonus);
+        t.putInt("Miner", d.minerBonus);
+        t.putInt("Harvest", d.harvestBonus);
+        t.putInt("Frugal", d.frugalPercent);
+        t.putInt("Killing", d.killingStacks);
+        t.putInt("TargetMask", d.autoTargetMask);
+        t.putBoolean("BuildingMode", d.buildingMode);
+        t.putInt("NextPieceId", d.nextPieceId);
+        t.putLong("OfferSeed", d.offerSeed);
+        t.putInt("OfferCount", d.offerCount);
+        t.putInt("Pity", d.choicesSinceExpansion);
+        t.putLong("TickCounter", d.tickCounter);
+        t.putString("BuildingItem", d.buildingItemId);
+        t.putInt("BuildingCount", d.buildingCount);
+        t.putLong("Kills", d.totalKills);
+        t.putLong("Blocks", d.totalBlocks);
+        t.putLong("Eaten", d.totalEaten);
+
+        ListTag pieces = new ListTag();
+        for (Piece p : d.pieces) {
+            CompoundTag pt = new CompoundTag();
+            pt.putInt("Id", p.id);
+            pt.putString("Kind", p.kind.name());
+            pt.putString("Tier", p.tier.name());
+            pt.putString("Material", p.material.name());
+            pt.putString("Mode", p.mode.name());
+            pt.putInt("X", p.x); pt.putInt("Y", p.y); pt.putInt("Rot", p.rotation);
+            pt.putBoolean("InGrid", p.inGrid);
+            pt.putInt("Dur", p.durability); pt.putInt("MaxDur", p.maxDurability);
+            pt.putInt("Cd", p.cooldown);
+            pt.putInt("PuzzleSize", p.puzzleSize);
+            pt.putInt("Count", p.count);
+            pt.putInt("Nutrition", p.nutrition);
+            pt.putFloat("Saturation", p.saturation);
+            pt.putString("Item", p.itemId == null ? "" : p.itemId);
+            pieces.add(pt);
+        }
+        t.put("Pieces", pieces);
+
+        ListTag pouch = new ListTag();
+        for (PouchSlot s : d.pouch) {
+            CompoundTag st = new CompoundTag();
+            st.putString("Item", s.itemId);
+            st.putInt("Count", s.count);
+            st.putInt("Dur", s.durability);
+            pouch.add(st);
+        }
+        t.put("Pouch", pouch);
+        return t;
+    }
+
+    public static BackpackData read(CompoundTag t) {
+        BackpackData d = new BackpackData();
+        if (t == null || t.isEmpty()) return d;
+        int version = t.getInt("Version");
+        d.initialized = t.getBoolean("Initialized");
+        d.level = Math.max(1, t.getInt("Level"));
+        d.xp = Math.max(0, t.getInt("Xp"));
+        d.pendingUpgrades = Math.max(0, t.getInt("Pending"));
+        // Unlocked cells: v3 bitmask, v2 rectangle stage, v1 capacity count.
+        if (version >= 3 && t.contains("UnlockedMask")) {
+            d.setUnlockedMask(t.getLong("UnlockedMask"));
+        } else if (t.contains("Stage")) {
+            int stage = Math.max(0, Math.min(Core.STAGES.length - 1, t.getInt("Stage")));
+            d.unlockRectangle(Core.STAGES[stage][0], Core.STAGES[stage][1]);
+        } else if (t.contains("Capacity")) {
+            d.unlockFirstCells(t.getInt("Capacity"));
+        } else if (d.initialized) {
+            d.unlockStarterShape();
+        }
+        d.speedBonusPercent = Math.max(0, t.getInt("SpeedBonus"));
+        if (version < 3 && d.speedBonusPercent >= 50) {
+            // Old card was +50% per stack; keep the stack count at +5% each.
+            d.speedBonusPercent = (d.speedBonusPercent / 50) * 5
+                    + (d.speedBonusPercent % 50);
+        }
+        d.vitality = Math.max(0, Math.min(20, t.getInt("Vitality"))); // 60 hp cap
+        d.bladeBonus = Math.max(0, t.getInt("Blade"));
+        d.minerBonus = Math.max(0, t.getInt("Miner"));
+        d.harvestBonus = Math.max(0, t.getInt("Harvest"));
+        d.frugalPercent = Math.max(0, Math.min(80, t.getInt("Frugal")));
+        d.killingStacks = Math.max(0, t.getInt("Killing"));
+        d.autoTargetMask = (t.contains("TargetMask") ? t.getInt("TargetMask") : Core.DEFAULT_TARGET_MASK)
+                & (Core.TARGET_HOSTILE | Core.TARGET_NEUTRAL | Core.TARGET_ANIMAL
+                        | Core.TARGET_PLAYER | Core.TARGET_PET);
+        if (version < 3) d.autoTargetMask |= Core.TARGET_PET; // corrected default
+        d.buildingMode = t.getBoolean("BuildingMode");
+        d.nextPieceId = Math.max(1, t.getInt("NextPieceId"));
+        d.offerSeed = t.getLong("OfferSeed");
+        d.offerCount = Math.max(0, t.getInt("OfferCount"));
+        d.choicesSinceExpansion = Math.max(0, t.getInt("Pity"));
+        d.tickCounter = t.getLong("TickCounter");
+        d.buildingItemId = t.getString("BuildingItem");
+        d.buildingCount = Math.max(0, Math.min(Core.BUILDING_MAX, t.getInt("BuildingCount")));
+        if (d.buildingCount == 0) d.buildingItemId = "";
+        d.totalKills = t.getLong("Kills");
+        d.totalBlocks = t.getLong("Blocks");
+        d.totalEaten = t.getLong("Eaten");
+
+        ListTag pieces = t.getList("Pieces", Tag.TAG_COMPOUND);
+        for (int i = 0; i < pieces.size(); i++) {
+            CompoundTag pt = pieces.getCompound(i);
+            Piece p = new Piece();
+            p.id = pt.getInt("Id");
+            try { p.kind = PieceKind.valueOf(pt.getString("Kind")); } catch (Exception e) { continue; }
+            try { p.tier = ToolTier.valueOf(pt.getString("Tier")); } catch (Exception e) { p.tier = ToolTier.WOOD; }
+            try { p.material = Material.valueOf(pt.getString("Material")); } catch (Exception e) { p.material = Material.NONE; }
+            try { p.mode = ToolMode.valueOf(pt.getString("Mode")); } catch (Exception e) { p.mode = ToolMode.AUTO; }
+            p.x = pt.getInt("X"); p.y = pt.getInt("Y"); p.rotation = pt.getInt("Rot") & 3;
+            p.inGrid = pt.getBoolean("InGrid");
+            p.maxDurability = Math.max(0, pt.getInt("MaxDur"));
+            p.durability = Math.max(0, Math.min(p.maxDurability, pt.getInt("Dur")));
+            p.cooldown = Math.max(0, pt.getInt("Cd"));
+            p.puzzleSize = Math.max(1, Math.min(2, pt.getInt("PuzzleSize")));
+            p.count = Math.max(1, pt.getInt("Count"));
+            p.nutrition = pt.contains("Nutrition") ? pt.getInt("Nutrition") : 5;
+            p.saturation = pt.contains("Saturation") ? pt.getFloat("Saturation") : 6.0f;
+            p.itemId = pt.getString("Item");
+            // Duplicate ids (corrupt/merged saves) get fresh ids so byId stays unambiguous.
+            if (p.id <= 0 || d.byId(p.id) != null) p.id = d.nextPieceId;
+            // Pieces that no longer fit after migration go back to the tray.
+            if (p.inGrid && !d.canPlace(p, p.x, p.y, p.rotation)) { p.inGrid = false; p.x = -1; p.y = -1; }
+            d.pieces.add(p);
+            if (p.id >= d.nextPieceId) d.nextPieceId = p.id + 1;
+        }
+
+        ListTag pouch = t.getList("Pouch", Tag.TAG_COMPOUND);
+        for (int i = 0; i < Math.min(pouch.size(), Core.POUCH_SLOTS); i++) {
+            CompoundTag st = pouch.getCompound(i);
+            d.pouch[i].itemId = st.getString("Item");
+            d.pouch[i].count = Math.max(0, Math.min(64, st.getInt("Count")));
+            d.pouch[i].durability = st.contains("Dur") ? st.getInt("Dur") : -1;
+            if (d.pouch[i].count <= 0) d.pouch[i].clear();
+        }
+        return d;
+    }
+}
