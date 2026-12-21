@@ -139,5 +139,13 @@
   "screen.puzzlebackpack.hint_place_out": "放不下：超出网格范围",
   "screen.puzzlebackpack.hint_place_overlap": "放不下：和已有件重叠",
   "screen.puzzlebackpack.hint_place_shape": "放不下：拼图形状要正好盖住未解锁格",
-  "screen.puzzlebackpack.reroll_need": "还差 %s 金锭（在收纳袋）"
+  "screen.puzzlebackpack.reroll_need": "还差 %s 金锭（在收纳袋）",
+  "card.puzzlebackpack.magnet": "磁铁",
+  "card.puzzlebackpack.magnet.desc": "拾取范围 +1 格，可叠加，最多5层（新卡）；附带：铁锭×4",
+  "card.puzzlebackpack.magnet.short": "拾取范围 +1",
+  "card.puzzlebackpack.swift": "疾风",
+  "card.puzzlebackpack.swift.desc": "工具挖掘速度 +10%%，可叠加，最多5层（新卡）；附带：红石×4",
+  "card.puzzlebackpack.swift.short": "挖掘速度 +10%%",
+  "message.puzzlebackpack.obtained": "已获得：%s",
+  "message.puzzlebackpack.tool_low": "工具耐久不足20%%，注意保养"
 }

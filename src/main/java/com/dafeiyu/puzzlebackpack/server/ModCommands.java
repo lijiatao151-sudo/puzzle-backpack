@@ -30,7 +30,10 @@ public final class ModCommands {
                                     + "/" + d.xpForNextLevel()
                                     + " unlocked " + d.unlockedCount() + "/54"
                                     + " pending " + d.pendingUpgrades
-                                    + " pieces " + d.pieces.size()), false);
+                                    + " pieces " + d.pieces.size()
+                                    + " kills " + d.totalKills
+                                    + " blocks " + d.totalBlocks
+                                    + " eaten " + d.totalEaten), false);
                     return 1;
                 }))
                 .then(Commands.literal("reset").requires(s -> s.hasPermission(2))

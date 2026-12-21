@@ -891,8 +891,8 @@ class CoreTest {
     }
 
     @Test void cardWeightsAndRaritiesMatchDesignTable() {
-        assertEquals(13, UpgradeCard.values().length);
-        assertEquals(640, java.util.Arrays.stream(UpgradeCard.values())
+        assertEquals(15, UpgradeCard.values().length); // +MAGNET/SWIFT (100条#43)
+        assertEquals(720, java.util.Arrays.stream(UpgradeCard.values())
                 .mapToInt(c -> c.weight).sum());
         assertEquals(Rarity.EPIC, UpgradeCard.HOURGLASS.rarity);
         assertEquals(15, UpgradeCard.HOURGLASS.weight);

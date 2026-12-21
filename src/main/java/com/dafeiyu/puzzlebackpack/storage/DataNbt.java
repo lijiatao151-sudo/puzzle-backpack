@@ -134,6 +134,8 @@ public final class DataNbt {
         t.putInt("Harvest", d.harvestBonus);
         t.putInt("Frugal", d.frugalPercent);
         t.putInt("Killing", d.killingStacks);
+        t.putInt("Magnet", d.magnetStacks);
+        t.putInt("Swift", d.swiftStacks);
         t.putInt("TargetMask", d.autoTargetMask);
         t.putBoolean("BuildingMode", d.buildingMode);
         t.putInt("NextPieceId", d.nextPieceId);
@@ -321,6 +323,8 @@ public final class DataNbt {
         d.harvestBonus = Math.max(0, Math.min(1000, t.getInt("Harvest")));
         d.frugalPercent = Math.max(0, Math.min(80, t.getInt("Frugal")));
         d.killingStacks = Math.max(0, Math.min(5, t.getInt("Killing")));
+        d.magnetStacks = Math.max(0, Math.min(5, t.getInt("Magnet")));
+        d.swiftStacks = Math.max(0, Math.min(5, t.getInt("Swift")));
         int rawMask = t.contains("TargetMask") ? t.getInt("TargetMask") : Core.DEFAULT_TARGET_MASK;
         // Corrupt all-bits mask must not enable attacking players.
         // A stored mask is respected as-is (incl. pre-v3 saves where the

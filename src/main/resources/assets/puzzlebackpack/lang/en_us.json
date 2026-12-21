@@ -139,5 +139,13 @@
   "screen.puzzlebackpack.hint_place_out": "Cannot place: outside the grid",
   "screen.puzzlebackpack.hint_place_overlap": "Cannot place: overlaps another piece",
   "screen.puzzlebackpack.hint_place_shape": "Cannot place: shape must exactly cover locked cells",
-  "screen.puzzlebackpack.reroll_need": "Need %s more gold (in pouch)"
+  "screen.puzzlebackpack.reroll_need": "Need %s more gold (in pouch)",
+  "card.puzzlebackpack.magnet": "Magnet",
+  "card.puzzlebackpack.magnet.desc": "Pickup radius +1 block, stacks to 5 (new card); bonus: iron x4",
+  "card.puzzlebackpack.magnet.short": "Pickup radius +1",
+  "card.puzzlebackpack.swift": "Swift",
+  "card.puzzlebackpack.swift.desc": "Tool mining speed +10%%, stacks to 5 (new card); bonus: redstone x4",
+  "card.puzzlebackpack.swift.short": "Mining speed +10%%",
+  "message.puzzlebackpack.obtained": "Obtained: %s",
+  "message.puzzlebackpack.tool_low": "Tool durability below 20%%"
 }

@@ -294,6 +294,15 @@ public final class ServerActions {
                 if (p.a >= 0 && p.a < cards.length) {
                     float healthBefore = player.getMaxHealth();
                     changed = d.chooseUpgrade(cards[p.a]);
+                    if (changed) // obtained toast (100条#47)
+                        player.displayClientMessage(net.minecraft.network.chat
+                                .Component.translatable(
+                                        "message.puzzlebackpack.obtained",
+                                        net.minecraft.network.chat.Component
+                                                .translatable("card.puzzlebackpack."
+                                                        + cards[p.a].name()
+                                                                .toLowerCase())),
+                                true);
                     if (changed && cards[p.a] == UpgradeCard.VITALITY) {
                         applyVitality(player);
                         float gained = player.getMaxHealth() - healthBefore;

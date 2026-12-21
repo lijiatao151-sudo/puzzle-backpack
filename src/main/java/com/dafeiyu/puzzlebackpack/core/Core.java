@@ -117,7 +117,9 @@ public final class Core {
         MINER(Rarity.UNCOMMON, 50),         // 矿脉 (new card)
         HARVEST(Rarity.UNCOMMON, 50),       // 丰收 (new card)
         FRUGAL(Rarity.UNCOMMON, 50),        // 巧手 (new card)
-        REPAIR(Rarity.COMMON, 60);          // 工具保养
+        REPAIR(Rarity.COMMON, 60),          // 工具保养
+        MAGNET(Rarity.UNCOMMON, 40),        // 磁铁: pickup radius +1, cap 5 (100条#43)
+        SWIFT(Rarity.UNCOMMON, 40);         // 疾风: mining speed +10%, cap 5 (100条#43)
         public final Rarity rarity;
         public final int weight;
         UpgradeCard(Rarity rarity, int weight) { this.rarity = rarity; this.weight = weight; }
@@ -844,6 +846,8 @@ public final class Core {
         public int harvestBonus = 0;                // HARVEST stacks (+1 log drop)
         public int frugalPercent = 0;               // FRUGAL stacks (-20% durability use)
         public int killingStacks = 0;               // KILLING stacks (supplement effect)
+        public int magnetStacks = 0;                // MAGNET stacks (pickup radius)
+        public int swiftStacks = 0;                 // SWIFT stacks (mining speed)
         public int autoTargetMask = DEFAULT_TARGET_MASK;
         public boolean buildingMode = false;
         public int nextPieceId = 1;
@@ -1290,6 +1294,13 @@ public final class Core {
                 case VITALITY -> !vitalityAtCap();
                 case KILLING -> level >= KILLING_MIN_LEVEL && killingStacks < 5;
                 case FRUGAL -> frugalPercent < 80;
+                // Stack caps so no card dilutes the pool forever
+                // (100条#44/#48).
+                case BLADE -> bladeBonus < 20;
+                case MINER -> minerBonus < 10;
+                case HARVEST -> harvestBonus < 10;
+                case MAGNET -> magnetStacks < 5;
+                case SWIFT -> swiftStacks < 5;
                 // Design cap (supplement): at +300% even the slowest
                 // 40-tick tool is at 10 ticks and each further +5% moves
                 // it by <0.2 tick, so the card leaves the pool there
@@ -1546,20 +1557,28 @@ public final class Core {
                     grantBonus(Material.IRON, "minecraft:iron_ingot", 2);
                 }
                 case BLADE -> {
-                    bladeBonus += 2;
+                    bladeBonus = Math.min(20, bladeBonus + 2);
                     grantBonus(Material.IRON, "minecraft:iron_ingot", 4);
                 }
                 case MINER -> {
-                    minerBonus += 1;
+                    minerBonus = Math.min(10, minerBonus + 1);
                     grantBonus(Material.COAL, "minecraft:coal", 16);
                 }
                 case HARVEST -> {
-                    harvestBonus += 1;
+                    harvestBonus = Math.min(10, harvestBonus + 1);
                     grantBonus(Material.BONE, "minecraft:bone", 8);
                 }
                 case FRUGAL -> {
                     frugalPercent = Math.min(80, frugalPercent + 20);
                     grantBonus(Material.BONE, "minecraft:bone", 8);
+                }
+                case MAGNET -> {
+                    magnetStacks = Math.min(5, magnetStacks + 1);
+                    grantBonus(Material.IRON, "minecraft:iron_ingot", 4);
+                }
+                case SWIFT -> {
+                    swiftStacks = Math.min(5, swiftStacks + 1);
+                    grantBonus(Material.REDSTONE, "minecraft:redstone", 4);
                 }
             }
             // Pre-issue the next offer now (after the card's effect, so

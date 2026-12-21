@@ -72,6 +72,8 @@ public class UpgradeScreen extends Screen {
             case MINER -> Items.IRON_PICKAXE;
             case HARVEST -> Items.IRON_AXE;
             case FRUGAL -> Items.LEATHER;
+            case MAGNET -> Items.IRON_INGOT;
+            case SWIFT -> Items.FEATHER;
         };
     }
 
@@ -173,6 +175,8 @@ public class UpgradeScreen extends Screen {
                     case HARVEST -> "+" + d.harvestBonus;
                     case FRUGAL -> d.frugalPercent + "%";
                     case KILLING -> d.killingStacks + "/5";
+                    case MAGNET -> d.magnetStacks + "/5";
+                    case SWIFT -> d.swiftStacks + "/5";
                     default -> null;
                 };
                 if (current != null)

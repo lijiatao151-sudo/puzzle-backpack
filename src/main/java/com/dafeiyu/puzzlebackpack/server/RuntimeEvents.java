@@ -769,7 +769,8 @@ public class RuntimeEvents {
                                Piece tool, BlockState state) {
         float hardness = state.getDestroySpeed(sp.level(), pos);
         int eff = PieceItems.enchantLevel(tool, Enchantments.BLOCK_EFFICIENCY);
-        float speed = tool.tier.mineSpeed + (eff > 0 ? eff * eff + 1 : 0);
+        float speed = (tool.tier.mineSpeed + (eff > 0 ? eff * eff + 1 : 0))
+                * (1.0f + 0.10f * PlayerData.get(sp).swiftStacks); // SWIFT card
         int totalTicks = hardness <= 0 ? 1
                 : Core.miningTotalTicks(hardness, speed, miningMultiplier(sp));
         Mining m = new Mining(pos, kind, tool.id, state, totalTicks,
@@ -962,6 +963,7 @@ public class RuntimeEvents {
             boolean placed = Core.placementConsumes(probe.isEmpty(),
                     sp.level().getBlockState(placePos) != beforeState);
             if (placed) {
+                d.totalBlocks++;
                 d.buildingTakeOne();
                 ServerActions.syncAndSave(sp);
             }
@@ -1117,6 +1119,20 @@ public class RuntimeEvents {
         // No gridPieces() list here: it allocated every tick for the
         // auto-eat / cooldown-sync scans below, which walk d.pieces
         // directly instead (自迭代第9批).
+        // MAGNET card (100条#43): pull nearby item entities in.
+        if (d.magnetStacks > 0 && time % 4 == 0 && !sp.isSleeping()) {
+            double radius = 2.0 + d.magnetStacks;
+            for (var item : sp.level().getEntitiesOfClass(
+                    net.minecraft.world.entity.item.ItemEntity.class,
+                    sp.getBoundingBox().inflate(radius))) {
+                if (item.hasPickUpDelay() || item.getOwner() != null
+                        && !item.getOwner().equals(sp.getUUID())) continue;
+                var to = sp.position().add(0, 0.5, 0)
+                        .subtract(item.position());
+                if (to.lengthSqr() > 0.25)
+                    item.setDeltaMovement(to.normalize().scale(0.35));
+            }
+        }
         // Auto sword (video: sword fights by itself, AUTO mode only).
         // Sleeping pauses it: no fighting monsters from bed.
         if (time % 2 == 0 && !sp.isSleeping()) {
@@ -1527,7 +1543,16 @@ public class RuntimeEvents {
             if (!autoTargetAllowed(sp, d, e)) continue;
             candidates.add(e);
         }
-        candidates.sort(Comparator.comparingDouble(sp::distanceToSqr));
+        // Retaliate first (100条#49): mobs currently targeting the
+        // player outrank nearer bystanders; creepers sort last so
+        // the sword does not walk into the blast first.
+        candidates.sort(Comparator
+                .comparingInt((LivingEntity e) ->
+                        e instanceof net.minecraft.world.entity.Mob m
+                                && m.getTarget() == sp ? 0
+                        : e instanceof net.minecraft.world.entity.monster.Creeper
+                                ? 2 : 1)
+                .thenComparingDouble(sp::distanceToSqr));
         List<LivingEntity> visible = new ArrayList<>();
         // Cap line-of-sight raycasts: in a mob farm the 6-block box
         // can hold 100+ candidates, and when the nearest are all
