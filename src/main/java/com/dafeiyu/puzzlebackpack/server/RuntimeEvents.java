@@ -6,8 +6,14 @@ import com.dafeiyu.puzzlebackpack.network.ModNetwork;
 import com.dafeiyu.puzzlebackpack.storage.PlayerData;
 import com.dafeiyu.puzzlebackpack.util.PieceItems;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.particles.BlockParticleOption;
+import net.minecraft.core.particles.ParticleTypes;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.sounds.SoundEvents;
+import net.minecraft.sounds.SoundSource;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.tags.BlockTags;
+import net.minecraft.util.Mth;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.entity.Entity;
@@ -21,6 +27,7 @@ import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.BucketItem;
 import net.minecraft.world.food.FoodProperties;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.enchantment.Enchantments;
 import net.minecraft.world.item.context.BlockPlaceContext;
 import net.minecraft.world.item.context.UseOnContext;
 import net.minecraft.world.level.block.state.BlockState;
@@ -51,14 +58,22 @@ import java.util.*;
 public class RuntimeEvents {
     private final Random rng = new Random();
     private static final class LastBreak {
-        final BlockPos pos; final PieceKind kind; final long tick; final BlockState state;
+        final UUID player; final BlockPos pos; final PieceKind kind;
+        final long tick; final BlockState state;
         boolean bonusDone;
-        LastBreak(BlockPos pos, PieceKind kind, long tick, BlockState state) {
-            this.pos = pos; this.kind = kind; this.tick = tick; this.state = state;
+        boolean toolUsed;
+        LastBreak(UUID player, BlockPos pos, PieceKind kind, long tick, BlockState state) {
+            this.player = player; this.pos = pos; this.kind = kind;
+            this.tick = tick; this.state = state;
         }
     }
-    private final Map<UUID, LastBreak> lastBreak = new HashMap<>();
+    /** Recent breaks by position: fast multi-block mining and several
+     *  players in one spot must not overwrite each other's drop routing. */
+    private final Map<BlockPos, LastBreak> lastBreak = new HashMap<>();
+    /** Next game tick a target may be sword-hit again (~0.5s window). */
+    private final Map<Integer, Long> nextSwordHitTick = new HashMap<>();
     private final Set<UUID> pendingSave = new HashSet<>();
+    private final Set<UUID> pendingSync = new HashSet<>();
 
     // ---------- lifecycle ----------
     @SubscribeEvent
@@ -77,7 +92,8 @@ public class RuntimeEvents {
             ModNetwork.clearOrbit(sp);
             PlayerData.onLogout(sp);
             ServerActions.onLogout(sp);
-            lastBreak.remove(sp.getUUID());
+            lastBreak.values().removeIf(lb -> lb.player.equals(sp.getUUID()));
+            miningCursor.keySet().removeIf(k -> k.startsWith(sp.getUUID() + ":"));
         }
     }
 
@@ -108,19 +124,27 @@ public class RuntimeEvents {
 
     @SubscribeEvent
     public void onDimension(PlayerEvent.PlayerChangedDimensionEvent e) {
-        if (e.getEntity() instanceof ServerPlayer sp) ServerActions.syncAndSave(sp);
+        if (e.getEntity() instanceof ServerPlayer sp) {
+            activeMining.remove(sp.getUUID()); // crack stage was in old dimension
+            ServerActions.syncAndSave(sp);
+        }
     }
 
     // ---------- XP orbs only ----------
     @SubscribeEvent
     public void onXpPickup(PlayerXpEvent.PickupXp e) {
-        if (e.getEntity() instanceof ServerPlayer sp) {
+        if (e.getEntity() instanceof ServerPlayer sp
+                && !sp.isCreative() && !sp.isSpectator()) {
             BackpackData d = PlayerData.get(sp);
             int gained = d.addExperienceFromOrb(e.getOrb().value);
             // XP bar must move immediately; persist only on level-up
             // (logout/clone saves cover the rest).
-            if (gained > 0) ServerActions.syncAndSave(sp);
-            else ModNetwork.sync(sp);
+            if (gained > 0) {
+                sp.level().playSound(null, sp.getX(), sp.getY(), sp.getZ(),
+                        SoundEvents.PLAYER_LEVELUP, SoundSource.PLAYERS, 0.7f, 1.0f);
+                ServerActions.syncAndSave(sp);
+            }
+            else pendingSync.add(sp.getUUID());
         }
     }
 
@@ -149,7 +173,7 @@ public class RuntimeEvents {
     public void onLivingDrops(LivingDropsEvent e) {
         if (e.isCanceled()) return;
         Entity killer = e.getSource().getEntity();
-        if (!(killer instanceof ServerPlayer sp) || sp.isCreative()) return;
+        if (!(killer instanceof ServerPlayer sp) || sp.isCreative() || sp.isSpectator()) return;
         Iterator<ItemEntity> it = e.getDrops().iterator();
         boolean changed = false;
         while (it.hasNext()) {
@@ -172,7 +196,7 @@ public class RuntimeEvents {
         if (remainder <= 0) drop.discard();
         else drop.getItem().setCount(remainder);
         // New cards: MINER +1 ore drop, HARVEST +1 log drop (supplement).
-        if (!lb.bonusDone && !mainDrop.isEmpty()) {
+        if (!lb.bonusDone && lb.toolUsed && !mainDrop.isEmpty()) {
             lb.bonusDone = true;
             int bonus = 0;
             if (lb.kind == PieceKind.PICKAXE && isOre(lb.state)) bonus = d.minerBonus;
@@ -188,9 +212,9 @@ public class RuntimeEvents {
                 }
             }
         }
-        // Several drop entities can spawn for one block; sync now and
-        // let the player tick persist once instead of saving per drop.
-        ModNetwork.sync(sp);
+        // Several drop entities can spawn for one block; merge sync and
+        // save into the player tick instead of per drop entity.
+        pendingSync.add(sp.getUUID());
         pendingSave.add(sp.getUUID());
     }
 
@@ -235,7 +259,10 @@ public class RuntimeEvents {
         if (kind == null) return;
         BackpackData d = PlayerData.get(sp);
         Piece tool = readyTool(d, kind);
-        if (tool != null) e.setNewSpeed(tool.tier.mineSpeed);
+        if (tool != null) {
+            int eff = PieceItems.enchantLevel(tool, Enchantments.BLOCK_EFFICIENCY);
+            e.setNewSpeed(tool.tier.mineSpeed + (eff > 0 ? eff * eff + 1 : 0));
+        }
         else e.setNewSpeed(Math.max(0.2f, e.getOriginalSpeed() * 0.25f));
     }
 
@@ -274,9 +301,12 @@ public class RuntimeEvents {
         // hand-mining would bypass cooldown and durability entirely.
         if (tool == null) tool = readyTool(d, kind);
         if (tool == null) tool = anyTool(d, kind);
-        lastBreak.put(sp.getUUID(), new LastBreak(e.getPos(), kind, sp.level().getGameTime(), e.getState()));
+        LastBreak lb = new LastBreak(sp.getUUID(), e.getPos(), kind,
+                sp.level().getGameTime(), e.getState());
+        lb.toolUsed = tool != null;
+        lastBreak.put(e.getPos(), lb);
         if (tool != null) {
-            d.useDurability(tool, rng.nextInt(100));
+            spendDurability(d, tool);
             d.onToolTriggered(tool);
             d.totalBlocks++;
             ServerActions.syncAndSave(sp);
@@ -333,10 +363,9 @@ public class RuntimeEvents {
     public void onLeftClickBlock(PlayerInteractEvent.LeftClickBlock e) {
         if (!(e.getEntity() instanceof ServerPlayer sp) || sp.isCreative()
                 || sp.isSpectator() || !sp.isAlive()) return;
-        if (e.getAction() != PlayerInteractEvent.LeftClickBlock.Action.START) {
-            cancelMining(sp); // STOP / ABORT: player let go
-            return;
-        }
+        // Click once to send the tool; it keeps digging until done,
+        // out of reach, or a new click retargets it (video style).
+        if (e.getAction() != PlayerInteractEvent.LeftClickBlock.Action.START) return;
         BlockPos pos = e.getPos();
         BlockState state = sp.level().getBlockState(pos);
         PieceKind kind = requiredKind(state);
@@ -348,6 +377,7 @@ public class RuntimeEvents {
         Piece tool = readyAutoTool(sp, d, kind);
         if (tool == null) return;                     // MANUAL/DISABLED/cooldown: hand-mines
         if (tool.tier.ordinal() < neededTier(state)) return; // cannot harvest: no trigger
+        cancelMining(sp); // clear any previous target's crack stage
         activeMining.put(sp.getUUID(), new Mining(pos, kind, tool.id, state));
         e.setCanceled(true); // the flying tool digs, not the hand
     }
@@ -369,19 +399,26 @@ public class RuntimeEvents {
                 && tool.mode == ToolMode.AUTO && !tool.broken()
                 && state.is(m.state.getBlock())
                 && sp.distanceToSqr(m.pos.getX() + 0.5, m.pos.getY() + 0.5,
-                        m.pos.getZ() + 0.5) <= 36.0
-                && lookingAt(sp, m.pos);
+                        m.pos.getZ() + 0.5) <= 36.0;
         if (!valid) { cancelMining(sp); return; }
 
         if (time - m.lastStrikeTick >= 8) {
             m.lastStrikeTick = time;
             ModNetwork.strikeBlock(sp, tool.id, m.pos);
             sp.swing(InteractionHand.MAIN_HAND, true);
+            sp.level().playSound(null, m.pos, state.getSoundType().getHitSound(),
+                    SoundSource.BLOCKS, 0.6f, 1.0f);
+            if (sp.level() instanceof ServerLevel sl)
+                sl.sendParticles(new BlockParticleOption(ParticleTypes.BLOCK, state),
+                        m.pos.getX() + 0.5, m.pos.getY() + 0.5, m.pos.getZ() + 0.5,
+                        6, 0.3, 0.3, 0.3, 0.05);
         }
         float hardness = state.getDestroySpeed(sp.level(), m.pos);
         if (hardness <= 0) { finishMining(sp, m); return; }
-        // Vanilla break progress per tick for a correct tool.
-        m.progress += tool.tier.mineSpeed / hardness / 30.0f;
+        // Vanilla break progress per tick for a correct tool (+Efficiency).
+        int eff = PieceItems.enchantLevel(tool, Enchantments.BLOCK_EFFICIENCY);
+        float speed = tool.tier.mineSpeed + (eff > 0 ? eff * eff + 1 : 0);
+        m.progress += speed / hardness / 30.0f;
         if (m.progress >= 1.0f) { finishMining(sp, m); return; }
         int stage = Math.min(9, (int) (m.progress * 10));
         sp.level().destroyBlockProgress(sp.getId(), m.pos, stage);
@@ -398,7 +435,17 @@ public class RuntimeEvents {
         // (cooldown/durability) and routes drops into the pouch.
         // activeMining entry is cleared by onBlockBreak on success;
         // clear here too in case a protection mod cancels the break.
-        boolean destroyed = sp.gameMode.destroyBlock(m.pos);
+        // Hold the flying tool for the break so Fortune / correct-tool
+        // drops roll as if it dug the block itself.
+        Piece tool = PlayerData.get(sp).byId(m.pieceId);
+        ItemStack heldBefore = sp.getMainHandItem();
+        if (tool != null) sp.setItemInHand(InteractionHand.MAIN_HAND, toolStack(tool));
+        boolean destroyed;
+        try {
+            destroyed = sp.gameMode.destroyBlock(m.pos);
+        } finally {
+            sp.setItemInHand(InteractionHand.MAIN_HAND, heldBefore);
+        }
         if (!destroyed) activeMining.remove(sp.getUUID());
     }
 
@@ -417,7 +464,7 @@ public class RuntimeEvents {
         // A bucket in the offhand is manual-use: let vanilla handle it.
         if (sp.getOffhandItem().getItem() instanceof BucketItem) return;
         if (!d.buildingMode || d.buildingCount <= 0) return;
-        ItemStack probe = PieceItems.stackOf(d.buildingItemId, 1);
+        ItemStack probe = PieceItems.stackOf(d.buildingItemId, 1, d.buildingTag);
         if (!(probe.getItem() instanceof BlockItem)) return; // bucket can never be here
         BlockHitResult hit = e.getHitVec();
         UseOnContext ctx = new UseOnContext(sp, InteractionHand.MAIN_HAND, hit);
@@ -445,13 +492,57 @@ public class RuntimeEvents {
                 || b instanceof net.minecraft.world.level.block.AnvilBlock;
     }
 
+    /** Vanilla chorus-fruit teleport: random spot within 8 blocks. */
+    private void chorusTeleport(ServerPlayer sp) {
+        for (int i = 0; i < 16; i++) {
+            double x = sp.getX() + (rng.nextDouble() - 0.5) * 16.0;
+            double y = Mth.clamp(sp.getY() + (rng.nextInt(16) - 8),
+                    sp.level().getMinBuildHeight(),
+                    sp.level().getMinBuildHeight()
+                            + ((ServerLevel) sp.level()).getLogicalHeight() - 1);
+            double z = sp.getZ() + (rng.nextDouble() - 0.5) * 16.0;
+            if (sp.isPassenger()) sp.stopRiding();
+            if (sp.randomTeleport(x, y, z, true)) {
+                sp.level().playSound(null, sp.getX(), sp.getY(), sp.getZ(),
+                        SoundEvents.CHORUS_FRUIT_TELEPORT, SoundSource.PLAYERS, 1.0f, 1.0f);
+                return;
+            }
+        }
+    }
+
+    /** Route every vanilla-inventory stack into the pouch. @return changed */
+    private boolean sweepVanillaInventory(ServerPlayer sp) {
+        boolean changed = false;
+        for (int i = 0; i < 36; i++) {
+            ItemStack stack = sp.getInventory().getItem(i);
+            if (!stack.isEmpty()) {
+                ServerActions.routeStack(sp, stack.copy());
+                sp.getInventory().setItem(i, ItemStack.EMPTY);
+                changed = true;
+            }
+        }
+        return changed;
+    }
+
+    /** Opening any container: sweep immediately, no usable window. */
+    @SubscribeEvent
+    public void onContainerOpen(net.minecraftforge.event.entity.player.PlayerContainerEvent.Open e) {
+        if (e.getEntity() instanceof ServerPlayer sp
+                && !sp.isCreative() && !sp.isSpectator()
+                && sweepVanillaInventory(sp)) {
+            ServerActions.syncAndSave(sp);
+        }
+    }
+
     // ---------- per-tick runtime ----------
     @SubscribeEvent
     public void onPlayerTick(TickEvent.PlayerTickEvent e) {
         if (e.phase != TickEvent.Phase.END || !(e.player instanceof ServerPlayer sp)) return;
+        if (sp instanceof net.minecraftforge.common.util.FakePlayer) return;
         BackpackData d = PlayerData.get(sp);
         d.tickCooldowns();
         if (pendingSave.remove(sp.getUUID())) PlayerData.save(sp);
+        if (pendingSync.remove(sp.getUUID())) ModNetwork.sync(sp);
         if (sp.isCreative() || sp.isSpectator() || !sp.isAlive()) return;
         long time = sp.level().getGameTime();
         boolean dirty = false;
@@ -477,10 +568,9 @@ public class RuntimeEvents {
         // and no pickiness: any edible, spider eye included, effects apply)
         if (time % 20 == 0 && sp.getFoodData().getFoodLevel() <= 14) {
             for (Piece p : new ArrayList<>(grid)) {
-                // Chorus fruit teleports when eaten by hand; auto-eating
-                // it without the teleport would silently eat the effect.
-                if (p.kind == PieceKind.FOOD
-                        && !"minecraft:chorus_fruit".equals(p.itemId)) {
+                // No pickiness, chorus fruit included: it teleports
+                // the player exactly like eating it by hand.
+                if (p.kind == PieceKind.FOOD) {
                     sp.getFoodData().eat(p.nutrition, p.saturation / Math.max(1, p.nutrition) / 2.0f);
                     FoodProperties food = PieceItems.stackOf(p.itemId, 1)
                             .getItem().getFoodProperties();
@@ -490,9 +580,13 @@ public class RuntimeEvents {
                                 sp.addEffect(new net.minecraft.world.effect.MobEffectInstance(effect.getFirst()));
                         }
                     }
-                    if ("minecraft:honey_bottle".equals(p.itemId))
-                        ServerActions.routeStack(sp,
-                                new ItemStack(net.minecraft.world.item.Items.GLASS_BOTTLE));
+                    if ("minecraft:chorus_fruit".equals(p.itemId)) chorusTeleport(sp);
+                    sp.level().playSound(null, sp.getX(), sp.getY(), sp.getZ(),
+                            SoundEvents.GENERIC_EAT, SoundSource.PLAYERS, 0.8f, 1.0f);
+                    // Return the container (bowl/bottle) like vanilla eating.
+                    ItemStack foodStack = PieceItems.stackOf(p.itemId, 1);
+                    if (foodStack.hasCraftingRemainingItem())
+                        ServerActions.routeStack(sp, foodStack.getCraftingRemainingItem());
                     d.pieces.remove(p);
                     d.totalEaten++;
                     dirty = true;
@@ -501,37 +595,72 @@ public class RuntimeEvents {
             }
         }
 
-        // Sweep anything that landed in the vanilla inventory into the pouch.
-        if (time % 20 == 0) {
-            for (int i = 0; i < 36; i++) {
-                ItemStack stack = sp.getInventory().getItem(i);
-                if (!stack.isEmpty()) {
-                    ServerActions.routeStack(sp, stack.copy());
-                    sp.getInventory().setItem(i, ItemStack.EMPTY);
-                    dirty = true;
-                }
-            }
-        }
+        // Sweep anything that landed in the vanilla inventory into the
+        // pouch (chest/other containers expose the 36 slots; keep the
+        // window short).
+        if (time % 5 == 0 && sweepVanillaInventory(sp)) dirty = true;
 
         if (dirty) {
             ServerActions.syncAndSave(sp);
         } else if (time % 20 == 0) {
-            // 1s correction sync; the client ticks cooldowns locally
-            // between syncs so bars stay smooth without packet churn.
-            ModNetwork.sync(sp);
+            // Correction sync only while cooldowns are running; the
+            // client ticks them locally and idle players send nothing.
+            for (Piece p : grid) {
+                if (p.cooldown > 0) { ModNetwork.sync(sp); break; }
+            }
         }
+    }
+
+    /** Real item stack for a tool piece (enchantments + remaining durability). */
+    private ItemStack toolStack(Piece tool) {
+        ItemStack stack = PieceItems.iconStack(tool);
+        if (stack.isDamageableItem())
+            stack.setDamageValue(Math.max(0, stack.getMaxDamage() - tool.durability));
+        return stack;
+    }
+
+    /** Durability use honouring Unbreaking on the stored item NBT. */
+    private void spendDurability(BackpackData d, Piece tool) {
+        int unbreaking = PieceItems.enchantLevel(tool, Enchantments.UNBREAKING);
+        if (unbreaking > 0 && rng.nextInt(unbreaking + 1) != 0) return;
+        d.useDurability(tool, rng.nextInt(100));
     }
 
     /** One sword hit: damage, ~0.5s invulnerable cap, durability, cooldown, kill rewards. */
     private void swordHit(ServerPlayer sp, BackpackData d, Piece sword, LivingEntity target) {
+        long now = sp.level().getGameTime();
+        if (now < nextSwordHitTick.getOrDefault(target.getId(), 0L)) return;
         boolean wasAlive = target.isAlive();
-        if (!target.hurt(sp.damageSources().playerAttack(sp), d.swordDamage(sword)))
+        int sharpness = PieceItems.enchantLevel(sword, Enchantments.SHARPNESS);
+        float damage = d.swordDamage(sword)
+                + (sharpness > 0 ? 1.0f + 0.5f * (sharpness - 1) : 0.0f);
+        // Hold the sword for the hit so Looting applies to kill drops.
+        ItemStack heldBefore = sp.getMainHandItem();
+        sp.setItemInHand(InteractionHand.MAIN_HAND, toolStack(sword));
+        boolean hurt;
+        try {
+            hurt = target.hurt(sp.damageSources().playerAttack(sp), damage);
+        } finally {
+            sp.setItemInHand(InteractionHand.MAIN_HAND, heldBefore);
+        }
+        if (!hurt)
             return; // invulnerable/blocked: no durability or cooldown spent
         if (sword.mode == ToolMode.AUTO)
             ModNetwork.strikeEntity(sp, sword.id, target.getId());
-        // Shorten the vanilla 1s invulnerable window to about 0.5s.
+        sp.level().playSound(null, target.getX(), target.getY(), target.getZ(),
+                SoundEvents.PLAYER_ATTACK_SWEEP, SoundSource.PLAYERS, 0.8f, 1.0f);
+        if (sp.level() instanceof ServerLevel sl)
+            sl.sendParticles(ParticleTypes.SWEEP_ATTACK,
+                    target.getX(), target.getY() + target.getBbHeight() * 0.6,
+                    target.getZ(), 1, 0, 0, 0, 0);
+        int fire = PieceItems.enchantLevel(sword, Enchantments.FIRE_ASPECT);
+        if (fire > 0 && target.isAlive()) target.setSecondsOnFire(4 * fire);
+        // ~0.5s between sword hits on one target (video), enforced by
+        // timestamp because vanilla invulnerableTime alone allows
+        // full-damage hits every tick once capped at 10.
+        nextSwordHitTick.put(target.getId(), now + 10);
         if (target.invulnerableTime > 10) target.invulnerableTime = 10;
-        d.useDurability(sword, rng.nextInt(100));
+        spendDurability(d, sword);
         d.onToolTriggered(sword);
         if (wasAlive && !target.isAlive()) {
             d.totalKills++;
@@ -549,7 +678,7 @@ public class RuntimeEvents {
         BackpackData d = PlayerData.get(sp);
         boolean hasSword = false;
         for (Piece sword : d.gridPieces()) {
-            if (sword.kind != PieceKind.SWORD) continue;
+            if (sword.kind != PieceKind.SWORD || sword.mode == ToolMode.DISABLED) continue;
             hasSword = true;
             if (!sword.broken() && sword.cooldown <= 0
                     && sword.mode == ToolMode.MANUAL) {
@@ -566,27 +695,35 @@ public class RuntimeEvents {
 
     private LivingEntity findTarget(ServerPlayer sp, BackpackData d) {
         AABB box = sp.getBoundingBox().inflate(5.5, 3.0, 5.5);
-        LivingEntity best = null;
-        double bestDist = Double.MAX_VALUE;
+        List<LivingEntity> candidates = new ArrayList<>();
         for (LivingEntity e : sp.level().getEntitiesOfClass(LivingEntity.class, box)) {
             if (e == sp || !e.isAlive() || e.isSpectator()) continue;
             if (e instanceof net.minecraft.world.entity.decoration.ArmorStand) continue;
             if (sp.distanceToSqr(e) > 36.0) continue; // 6-block reach cap
-            if (e instanceof Player other && !sp.canHarmPlayer(other)) continue;
+            if (e instanceof Player other
+                    && (!sp.canHarmPlayer(other) || other.getAbilities().invulnerable)) continue;
+            // Your own tamed horse is a pet, never a target.
+            if (e instanceof net.minecraft.world.entity.animal.horse.AbstractHorse horse
+                    && horse.isTamed() && sp.getUUID().equals(horse.getOwnerUUID())) continue;
             // The pet toggle is about other pets; never attack your own.
             if (e instanceof TamableAnimal t && sp.getUUID().equals(t.getOwnerUUID())) continue;
             int cat = category(e, sp);
             if (cat == 0 || (d.autoTargetMask & cat) == 0) continue;
-            if (!sp.hasLineOfSight(e)) continue;
-            double dist = sp.distanceToSqr(e);
-            if (dist < bestDist) { bestDist = dist; best = e; }
+            candidates.add(e);
         }
-        return best;
+        // Nearest first; line-of-sight (the expensive check) only until
+        // the first visible candidate.
+        candidates.sort(Comparator.comparingDouble(sp::distanceToSqr));
+        for (LivingEntity e : candidates)
+            if (sp.hasLineOfSight(e)) return e;
+        return null;
     }
 
     private int category(LivingEntity e, ServerPlayer sp) {
         if (e instanceof Player) return Core.TARGET_PLAYER;
         if (e instanceof TamableAnimal t && t.isTame()) return Core.TARGET_PET;
+        if (e instanceof net.minecraft.world.entity.animal.horse.AbstractHorse h
+                && h.isTamed()) return Core.TARGET_PET;
         if (e instanceof Enemy) return Core.TARGET_HOSTILE;
         if (e instanceof Animal) return Core.TARGET_ANIMAL;
         return Core.TARGET_NEUTRAL;
@@ -598,16 +735,19 @@ public class RuntimeEvents {
         if (!(e.getEntity() instanceof ItemEntity drop)) return;
         long now = e.getLevel().getGameTime();
         if (lastBreak.size() > 64) lastBreak.values().removeIf(lb -> now - lb.tick > 100);
-        for (Map.Entry<UUID, LastBreak> en : lastBreak.entrySet()) {
-            LastBreak lb = en.getValue();
+        // Exact position first, then nearest recent break.
+        LastBreak best = null;
+        double bestDist = Double.MAX_VALUE;
+        for (LastBreak lb : lastBreak.values()) {
             if (now - lb.tick > 3) continue;
-            if (drop.blockPosition().distSqr(lb.pos) > 2) continue;
-            if (e.getLevel() instanceof net.minecraft.server.level.ServerLevel sl
-                    && sl.getPlayerByUUID(en.getKey()) instanceof ServerPlayer sp
-                    && !sp.isCreative()) {
-                routeBlockDrop(sp, lb, drop);
-                return;
-            }
+            double dist = drop.blockPosition().distSqr(lb.pos);
+            if (dist > 2) continue;
+            if (dist < bestDist) { bestDist = dist; best = lb; }
+        }
+        if (best != null && e.getLevel() instanceof net.minecraft.server.level.ServerLevel sl
+                && sl.getPlayerByUUID(best.player) instanceof ServerPlayer sp
+                && !sp.isCreative() && !sp.isSpectator()) {
+            routeBlockDrop(sp, best, drop);
         }
     }
 }

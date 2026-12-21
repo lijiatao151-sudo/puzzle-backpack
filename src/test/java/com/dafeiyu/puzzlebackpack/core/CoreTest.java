@@ -541,11 +541,39 @@ class CoreTest {
         Piece s = new Piece(1, PieceKind.SWORD); s.inGrid = true; s.x = 3; s.y = 2;
         Piece g1 = new Piece(2, PieceKind.GEAR); g1.inGrid = true; g1.x = 2; g1.y = 2;
         Piece g2 = new Piece(3, PieceKind.GEAR); g2.inGrid = true; g2.x = 4; g2.y = 2;
-        Piece a = new Piece(4, PieceKind.AXE); a.inGrid = true; a.x = 2; a.y = 1;
+        Piece a = new Piece(4, PieceKind.AXE); a.inGrid = true; a.x = 1; a.y = 2;
         a.cooldown = 100;
-        d.pieces.addAll(List.of(s, g1, g2, a));
+        Piece above = new Piece(5, PieceKind.SHOVEL); above.inGrid = true;
+        above.x = 2; above.y = 0; above.cooldown = 100;
+        d.pieces.addAll(List.of(s, g1, g2, a, above));
         d.onToolTriggered(s);
         assertEquals(60, a.cooldown, "one 2s cut per trigger, not per gear");
+        assertEquals(100, above.cooldown, "gear only works left/right (video)");
+    }
+
+    @Test void mirrorOnlyCopiesLeftMaterial() {
+        BackpackData d = new BackpackData();
+        d.initialized = true;
+        d.unlockFirstCells(54);
+        // sword - mirror - iron (material on the RIGHT): no copy
+        Piece sword = new Piece(1, PieceKind.SWORD); sword.inGrid = true; sword.x = 2; sword.y = 1;
+        Piece mirror = new Piece(2, PieceKind.MIRROR); mirror.inGrid = true; mirror.x = 3; mirror.y = 1;
+        Piece iron = new Piece(3, PieceKind.MATERIAL); iron.material = Material.IRON;
+        iron.inGrid = true; iron.x = 4; iron.y = 1;
+        d.pieces.addAll(List.of(sword, mirror, iron));
+        assertEquals(ToolTier.WOOD.swordDamage, d.swordDamage(sword),
+                "mirror copies LEFT material only (card text)");
+    }
+
+    @Test void pouchKeepsTagAndDurabilitySeparate() {
+        BackpackData d = new BackpackData();
+        String tag = "{Enchantments:[{id:\"minecraft:sharpness\",lvl:5s}]}";
+        assertEquals(0, d.pouchAdd("minecraft:diamond_sword", 1, 1, 100, tag));
+        assertEquals(0, d.pouchAdd("minecraft:diamond_sword", 1, 1, 100, ""));
+        assertEquals(tag, d.pouch[0].tag);
+        assertEquals("", d.pouch[1].tag);
+        assertEquals(1, d.pouch[0].count);
+        assertEquals(1, d.pouch[1].count, "tagged/untagged never merge");
     }
 
     @Test void orbitToolsOnlyAutoGridToolsSorted() {
@@ -564,7 +592,7 @@ class CoreTest {
         Piece last = d.orbitTools().get(0);
         last.durability = 0;
         assertEquals(1, d.orbitTools().size());
-        assertTrue(d.orbitSignature().contains(":1;"));
+        assertTrue(d.orbitSignature().contains(":1:"));
     }
 
     @Test void orbitLayoutRings() {

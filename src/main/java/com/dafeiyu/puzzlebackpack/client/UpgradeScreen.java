@@ -31,6 +31,18 @@ public class UpgradeScreen extends Screen {
     private boolean choiceSent = false;
     private int pendingWhenSent = -1;
     private int offerWhenSent = -1;
+    private long choiceSentAtMs = 0;
+    /** Offer snapshot: cards never swap mid-screen; refresh on new offer. */
+    private List<UpgradeCard> snapshot = null;
+    private int snapshotOffer = -1;
+
+    private List<UpgradeCard> choices(BackpackData d) {
+        if (snapshot == null || d.offerCount != snapshotOffer) {
+            snapshot = d.upgradeChoices();
+            snapshotOffer = d.offerCount;
+        }
+        return snapshot;
+    }
 
     public UpgradeScreen() {
         super(Component.translatable("screen.puzzlebackpack.upgrade"));
@@ -58,7 +70,10 @@ public class UpgradeScreen extends Screen {
         // dimmed background, no panel behind the cards
         g.fill(0, 0, width, height, 0xB0000000);
         BackpackData d = ClientData.get();
-        if (choiceSent && (d.pendingUpgrades != pendingWhenSent || d.offerCount != offerWhenSent))
+        if (d.pendingUpgrades <= 0) { onClose(); return; }
+        if (choiceSent && (d.pendingUpgrades != pendingWhenSent
+                || d.offerCount != offerWhenSent
+                || System.currentTimeMillis() - choiceSentAtMs > 2000))
             choiceSent = false;
         // Scale the whole layout down on small windows / high GUI scale
         // so cards never slide off-screen.
@@ -68,7 +83,9 @@ public class UpgradeScreen extends Screen {
             g.pose().translate(width / 2.0f, height / 2.0f, 0);
             g.pose().scale(fit, fit, 1.0f);
             g.pose().translate(-width / 2.0f, -height / 2.0f, 0);
-            renderCards(g, mouseX, mouseY, d);
+            int imx = (int) (width / 2.0 + (mouseX - width / 2.0) / fit);
+            int imy = (int) (height / 2.0 + (mouseY - height / 2.0) / fit);
+            renderCards(g, imx, imy, d);
             g.pose().popPose();
             super.render(g, mouseX, mouseY, partial);
             return;
@@ -83,7 +100,9 @@ public class UpgradeScreen extends Screen {
         int from = Math.max(1, d.level - Math.max(1, d.pendingUpgrades));
         Component title = Component.translatable("screen.puzzlebackpack.upgrade_title", from, from + 1);
         g.drawString(font, title, width / 2 - font.width(title) / 2, y + 8, 0xFFFFFFFF, true);
-        Component subtitle = d.choicesSinceExpansion >= 2
+        boolean expansionAvailable = d.unlockedCount() + d.trayPuzzleCells()
+                < com.dafeiyu.puzzlebackpack.core.Core.GRID_CELLS;
+        Component subtitle = d.choicesSinceExpansion >= 2 && expansionAvailable
                 ? Component.translatable("screen.puzzlebackpack.pity_ready")
                 : Component.translatable("screen.puzzlebackpack.pity", d.choicesSinceExpansion);
         if (d.pendingUpgrades > 1) {
@@ -92,7 +111,7 @@ public class UpgradeScreen extends Screen {
         }
         g.drawString(font, subtitle, width / 2 - font.width(subtitle) / 2, y + 22, 0xFFCCCCCC, true);
 
-        List<UpgradeCard> choices = d.upgradeChoices();
+        List<UpgradeCard> choices = choices(d);
         for (int i = 0; i < choices.size(); i++) {
             UpgradeCard card = choices.get(i);
             int cx = x + 6 + i * (CARD_W + 6), cy = y + CARD_Y;
@@ -153,22 +172,27 @@ public class UpgradeScreen extends Screen {
         }
         BackpackData d = ClientData.get();
         int x = (width - W) / 2, y = (height - H) / 2;
-        List<UpgradeCard> choices = d.upgradeChoices();
+        if (d.pendingUpgrades <= 0) { onClose(); return true; }
+        List<UpgradeCard> choices = choices(d);
         for (int i = 0; i < choices.size(); i++) {
             int cx = x + 6 + i * (CARD_W + 6), cy = y + CARD_Y;
             if (mx >= cx && mx < cx + CARD_W && my >= cy && my < cy + CARD_H) {
                 ModNetwork.sendAction(new ActionPacket(Action.CHOOSE_UPGRADE, choices.get(i).ordinal(), 0, 0, 0));
                 choiceSent = true;
+                choiceSentAtMs = System.currentTimeMillis();
                 pendingWhenSent = d.pendingUpgrades;
                 offerWhenSent = d.offerCount;
-                if (d.pendingUpgrades <= 1) onClose();
+                // Stay open until the server confirms (pending hits 0
+                // in render); a rejected choice must not eat the screen.
                 return true;
             }
         }
         int rw = 150, rx = width / 2 - rw / 2, ry = y + CARD_Y + CARD_H + 10;
         if (mx >= rx && mx < rx + rw && my >= ry && my < ry + 22) {
+            if (d.pouchCount("minecraft:gold_ingot") < 2) return true; // grey: no packet
             ModNetwork.sendAction(new ActionPacket(Action.REROLL));
             choiceSent = true;
+            choiceSentAtMs = System.currentTimeMillis();
             pendingWhenSent = d.pendingUpgrades;
             offerWhenSent = d.offerCount;
             return true;

@@ -23,7 +23,8 @@ import java.util.List;
  * offhand slot, title row above the always-9x6 grid (locked cells dark
  * with "+"). Right: pouch, building slot, puzzle tray (3 per page,
  * scroll), auto-attack targets 3+2.
- * Interactions: click piece to pick up / place, drag tray puzzle pieces
+ * Interactions: hold-drag pieces (click-to-pick/click-to-place also
+ * works), drag tray puzzle pieces
  * onto locked cells to unlock them, R rotate, right-click tool cycles
  * auto/manual/disabled, right-click tray puzzle splits it, Alt/Shift
  * click moves a piece to the tray / back to the pouch, F swaps offhand.
@@ -32,6 +33,11 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
     private int heldPieceId = -1;
     private int heldRotation = 0;
     private int trayPage = 0;
+    // Hold-drag state: press picks the piece up, moving past a small
+    // threshold starts a real drag, releasing drops it (video style).
+    // A plain click without dragging keeps click-to-pick/click-to-place.
+    private double dragStartX, dragStartY;
+    private boolean dragging = false;
 
     public BackpackScreen(BackpackMenu menu, Inventory inv, Component title) {
         super(menu, inv, title);
@@ -92,7 +98,7 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
         int barX = x + 116, barW = 40;
         g.fill(barX, ty + 2, barX + barW, ty + 7, 0xFF373737);
         int need = Math.max(1, d.xpForNextLevel());
-        g.fill(barX, ty + 2, barX + Math.min(barW, barW * d.xp / need), ty + 7, 0xFF7CFC00);
+        g.fill(barX, ty + 2, barX + Math.min(barW, barW * d.xp / need), ty + 7, 0xFF35B6D9); // cyan, video
         g.drawString(font, "Lv." + d.level, barX + barW + 4, ty, UiLayout.TEXT, false);
 
         drawGrid(g, x, y, d);
@@ -197,10 +203,18 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
                         g.fill(cx + 1, top, cx + UiLayout.CELL - 1, cy + UiLayout.CELL - 1, 0x99000000);
                 }
             }
-            if (p.broken()) g.fill(bx + 1, by + 1, bx + bw - 1, by + bh - 1, 0xAA000000);
         }
         // icon centred across the whole shape
         g.renderItem(PieceItems.iconStack(p), bx + bw / 2 - 8, by + bh / 2 - 8);
+        if (p.broken()) {
+            // No durability: the tool picture itself goes black,
+            // per occupied cell only (L/T shapes keep their silhouette).
+            for (int[] c : cells) {
+                int cx = gx + (px + c[0]) * UiLayout.CELL;
+                int cy = gy + (py + c[1]) * UiLayout.CELL;
+                g.fill(cx + 1, cy + 1, cx + UiLayout.CELL - 1, cy + UiLayout.CELL - 1, 0xAA000000);
+            }
+        }
         if (p.isTool()) {
             int marker = p.mode == ToolMode.AUTO ? 0xFF3FA33F
                     : p.mode == ToolMode.MANUAL ? 0xFFE0B33C : 0xFF777777;
@@ -224,7 +238,7 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
             drawSlot(g, sx - 1, sy - 1);
             PouchSlot s = d.pouch[i];
             if (!s.empty()) {
-                ItemStack stack = PieceItems.stackOf(s.itemId, s.count);
+                ItemStack stack = PieceItems.stackOf(s.itemId, s.count, s.tag);
                 g.renderItem(stack, sx, sy);
                 g.renderItemDecorations(font, stack, sx, sy);
             }
@@ -235,7 +249,7 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
         int bx = x + UiLayout.BUILDING_X, by = y + UiLayout.BUILDING_Y;
         drawSlot(g, bx - 1, by - 1);
         if (d.buildingCount > 0) {
-            ItemStack stack = PieceItems.stackOf(d.buildingItemId, d.buildingCount);
+            ItemStack stack = PieceItems.stackOf(d.buildingItemId, d.buildingCount, d.buildingTag);
             g.renderItem(stack, bx, by);
             g.renderItemDecorations(font, stack, bx, by);
         }
@@ -272,8 +286,9 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
                 g.drawString(font, Component.translatable("screen.puzzlebackpack.puzzle_cells", p.puzzleSize),
                         ex + 34, ey + 9, UiLayout.TEXT_LIGHT, false);
             } else {
-                g.renderItem(PieceItems.iconStack(p), ex + 5, ey + 5);
-                String name = PieceItems.iconStack(p).getHoverName().getString();
+                ItemStack icon = PieceItems.iconStack(p);
+                g.renderItem(icon, ex + 5, ey + 5);
+                String name = icon.getHoverName().getString();
                 if (p.kind == PieceKind.MATERIAL && p.count > 1) name += " x" + p.count;
                 if (p.isTool()) name += " " + p.mode.letter;
                 g.drawString(font, font.plainSubstrByWidth(name, 44), ex + 24, ey + 9, UiLayout.TEXT_LIGHT, false);
@@ -329,6 +344,7 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
         } else {
             renderTooltip(g, mouseX, mouseY);
         }
+        if (heldPieceId >= 0 && data().byId(heldPieceId) == null) heldPieceId = -1;
         if (heldPieceId >= 0) {
             Piece p = data().byId(heldPieceId);
             if (p != null) {
@@ -364,14 +380,14 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
             if (mouseX >= sx && mouseX < sx + 18 && mouseY >= sy && mouseY < sy + 18) {
                 PouchSlot s = d.pouch[i];
                 if (!s.empty())
-                    g.renderTooltip(font, PieceItems.stackOf(s.itemId, s.count), mouseX, mouseY);
+                    g.renderTooltip(font, PieceItems.stackOf(s.itemId, s.count, s.tag), mouseX, mouseY);
                 return true;
             }
         }
         int bx = leftPos + UiLayout.BUILDING_X, by = topPos + UiLayout.BUILDING_Y;
         if (mouseX >= bx && mouseX < bx + 18 && mouseY >= by && mouseY < by + 18) {
             if (d.buildingCount > 0)
-                g.renderTooltip(font, PieceItems.stackOf(d.buildingItemId, d.buildingCount),
+                g.renderTooltip(font, PieceItems.stackOf(d.buildingItemId, d.buildingCount, d.buildingTag),
                         mouseX, mouseY);
             return true;
         }
@@ -385,8 +401,8 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
                         Component.translatable("screen.puzzlebackpack.targets"),
                         Component.translatable("screen.puzzlebackpack.target." + TARGET_KEYS[i]),
                         Component.translatable(on
-                                ? "screen.puzzlebackpack.building_on"
-                                : "screen.puzzlebackpack.building_off_short")), mouseX, mouseY);
+                                ? "screen.puzzlebackpack.target_on"
+                                : "screen.puzzlebackpack.target_off")), mouseX, mouseY);
                 return true;
             }
         }
@@ -408,7 +424,7 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
                         + p.mode.name().toLowerCase()));
                 lines.add(Component.literal(p.durability + " / " + p.maxDurability));
                 lines.add(Component.translatable("tooltip.puzzlebackpack.cooldown",
-                        String.format("%.1f", data().effectiveCooldown(p) / 20.0f)));
+                        String.format(java.util.Locale.ROOT, "%.1f", data().effectiveCooldown(p) / 20.0f)));
             }
             case GEAR -> lines.add(Component.translatable("tooltip.puzzlebackpack.gear"));
             case HOURGLASS -> lines.add(Component.translatable("tooltip.puzzlebackpack.hourglass"));
@@ -457,7 +473,19 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
     @Override
     public boolean mouseClicked(double mx, double my, int button) {
         BackpackData d = data();
+        if (heldPieceId >= 0 && d.byId(heldPieceId) == null) heldPieceId = -1;
         boolean altOrShift = hasAltDown() || hasShiftDown();
+        // Carrying a vanilla stack (armour/offhand/crafting): custom
+        // areas must not fire actions underneath it.
+        if (!menu.getCarried().isEmpty()
+                && (mx >= leftPos + UiLayout.RIGHT_X || gridCellAt(mx, my) != null)) {
+            return true;
+        }
+        // Alt-click is reserved for moving pieces; never pouch actions.
+        if (hasAltDown() && mx >= leftPos + UiLayout.RIGHT_X
+                && my < topPos + UiLayout.TRAY_Y - 12) {
+            return true;
+        }
         // Right-click while holding a piece rotates it (same as R).
         if (button == 1 && heldPieceId >= 0) {
             heldRotation = (heldRotation + 1) & 3;
@@ -506,6 +534,7 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
             } else if (heldPieceId < 0 && button == 0) {
                 heldPieceId = trayPiece.id;
                 heldRotation = trayPiece.rotation;
+                dragStartX = mx; dragStartY = my; dragging = false;
             } else {
                 returnHeldToTray();
             }
@@ -546,11 +575,58 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
                 } else if (button == 0) {
                     heldPieceId = p.id;
                     heldRotation = p.rotation;
+                    dragStartX = mx; dragStartY = my; dragging = false;
                 }
                 return true;
             }
         }
         return super.mouseClicked(mx, my, button);
+    }
+
+    @Override
+    public boolean mouseDragged(double mx, double my, int button, double dx, double dy) {
+        if (button == 0 && heldPieceId >= 0
+                && Math.hypot(mx - dragStartX, my - dragStartY) > 4) {
+            dragging = true;
+            return true;
+        }
+        return super.mouseDragged(mx, my, button, dx, dy);
+    }
+
+    @Override
+    public boolean mouseReleased(double mx, double my, int button) {
+        if (button == 0 && dragging && heldPieceId >= 0) {
+            dragging = false;
+            BackpackData d = data();
+            Piece p = d.byId(heldPieceId);
+            int[] cell = gridCellAt(mx, my);
+            if (p != null && cell != null) {
+                if (p.kind == PieceKind.PUZZLE
+                        && d.canPlacePuzzle(p, cell[0], cell[1], heldRotation)) {
+                    ModNetwork.sendAction(new ActionPacket(Action.PLACE_PUZZLE,
+                            heldPieceId, cell[0], cell[1], heldRotation));
+                    heldPieceId = -1;
+                    return true;
+                }
+                if (p.kind != PieceKind.PUZZLE
+                        && d.canPlace(p, cell[0], cell[1], heldRotation)) {
+                    ModNetwork.sendAction(new ActionPacket(Action.MOVE_PIECE,
+                            heldPieceId, cell[0], cell[1], heldRotation));
+                    heldPieceId = -1;
+                    return true;
+                }
+            }
+            // Released over the tray: put it back. Anywhere else the
+            // piece stays held so a missed drop never loses it.
+            if (mx >= leftPos + UiLayout.RIGHT_X
+                    && my >= topPos + UiLayout.TRAY_Y - 12
+                    && my < topPos + UiLayout.TRAY_HINT_Y) {
+                returnHeldToTray();
+            }
+            return true;
+        }
+        dragging = false;
+        return super.mouseReleased(mx, my, button);
     }
 
     private void returnHeldToTray() {
@@ -589,6 +665,9 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
             return true;
         }
         if (ClientSetup.KEY_UPGRADE.matches(key, scan) && data().pendingUpgrades > 0) {
+            // Close the container properly first, or the server keeps
+            // BackpackMenu open and E can never reopen the backpack.
+            if (minecraft.player != null) minecraft.player.closeContainer();
             minecraft.setScreen(new UpgradeScreen());
             return true;
         }

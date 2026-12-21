@@ -22,7 +22,15 @@ public final class PlayerData {
     public static BackpackData get(ServerPlayer player) {
         return CACHE.computeIfAbsent(player.getUUID(), id -> {
             CompoundTag persisted = player.getPersistentData().getCompound(Player.PERSISTED_NBT_TAG);
-            BackpackData d = DataNbt.read(persisted.getCompound(KEY));
+            CompoundTag saved = persisted.getCompound(KEY);
+            BackpackData d = DataNbt.read(saved);
+            // Substantive saved data with a lost Initialized flag is
+            // repaired, never overwritten by a starter board.
+            if (!d.initialized && !saved.isEmpty()
+                    && (saved.contains("Pieces") || saved.getInt("Level") > 1
+                        || saved.contains("Pouch"))) {
+                d.initialized = true;
+            }
             if (!d.initialized) {
                 d = BackpackData.createStarter(player.getUUID().getLeastSignificantBits());
                 save(player, d);
@@ -45,12 +53,14 @@ public final class PlayerData {
 
     /** Death clone: copy only our key (never clobber other mods' data). */
     public static void onClone(ServerPlayer original, ServerPlayer clone) {
+        get(original); // ensure cache/data exists before copying
         save(original);
         CompoundTag origPersisted = original.getPersistentData()
                 .getCompound(Player.PERSISTED_NBT_TAG);
         CompoundTag cloneRoot = clone.getPersistentData();
         CompoundTag clonePersisted = cloneRoot.getCompound(Player.PERSISTED_NBT_TAG);
-        clonePersisted.put(KEY, origPersisted.getCompound(KEY).copy());
+        if (origPersisted.contains(KEY))
+            clonePersisted.put(KEY, origPersisted.getCompound(KEY).copy());
         cloneRoot.put(Player.PERSISTED_NBT_TAG, clonePersisted);
         CACHE.remove(clone.getUUID());
     }

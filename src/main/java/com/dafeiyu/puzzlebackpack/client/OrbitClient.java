@@ -2,6 +2,7 @@ package com.dafeiyu.puzzlebackpack.client;
 
 import com.dafeiyu.puzzlebackpack.core.Core;
 import com.dafeiyu.puzzlebackpack.core.Core.Piece;
+import com.dafeiyu.puzzlebackpack.network.OrbitEntry;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.math.Axis;
 import net.minecraft.client.Minecraft;
@@ -39,16 +40,6 @@ import java.util.UUID;
 public final class OrbitClient {
     private OrbitClient() {}
 
-    public static final class Entry {
-        public final int pieceId;
-        public final String itemId;
-        public final boolean broken;
-        ItemStack stack; // lazily built render stack
-        public Entry(int pieceId, String itemId, boolean broken) {
-            this.pieceId = pieceId; this.itemId = itemId; this.broken = broken;
-        }
-    }
-
     private static final class Strike {
         final long startMs;
         final int entityId;      // >=0: lunge at entity
@@ -60,10 +51,10 @@ public final class OrbitClient {
     }
 
     private static final long STRIKE_MS = 360;
-    private static final Map<UUID, List<Entry>> ORBITS = new HashMap<>();
+    private static final Map<UUID, List<OrbitEntry>> ORBITS = new HashMap<>();
     private static final Map<String, Strike> STRIKES = new HashMap<>();
 
-    public static void update(UUID player, List<Entry> entries) {
+    public static void update(UUID player, List<OrbitEntry> entries) {
         if (entries == null || entries.isEmpty()) ORBITS.remove(player);
         else ORBITS.put(player, entries);
     }
@@ -77,14 +68,14 @@ public final class OrbitClient {
         STRIKES.clear();
     }
 
-    private static List<Entry> entriesFor(Minecraft mc, Player player) {
-        List<Entry> entries = ORBITS.get(player.getUUID());
+    private static List<OrbitEntry> entriesFor(Minecraft mc, Player player) {
+        List<OrbitEntry> entries = ORBITS.get(player.getUUID());
         if (entries != null) return entries;
         if (player == mc.player && ClientData.get().initialized) {
             // Fallback before the first orbit packet (e.g. just logged in).
-            List<Entry> local = new ArrayList<>();
+            List<OrbitEntry> local = new ArrayList<>();
             for (Piece p : ClientData.get().orbitTools())
-                local.add(new Entry(p.id, p.itemId, p.broken()));
+                local.add(new OrbitEntry(p.id, p.itemId, p.broken(), p.tag));
             return local;
         }
         return List.of();
@@ -102,9 +93,9 @@ public final class OrbitClient {
         boolean drew = false;
 
         for (Player player : mc.level.players()) {
-            if (player.isSpectator() || !player.isAlive()) continue;
-            if (player == mc.player && player.isCreative()) continue;
-            List<Entry> tools = entriesFor(mc, player);
+            if (player.isSpectator() || player.isCreative() || !player.isAlive()) continue;
+            if (player.distanceToSqr(mc.player) > 64 * 64) continue; // distance cull
+            List<OrbitEntry> tools = entriesFor(mc, player);
             if (tools.isEmpty()) continue;
             double px = Mth.lerp(partial, player.xo, player.getX());
             double py = Mth.lerp(partial, player.yo, player.getY());
@@ -112,7 +103,7 @@ public final class OrbitClient {
             int total = tools.size();
 
             for (int i = 0; i < total; i++) {
-                Entry entry = tools.get(i);
+                OrbitEntry entry = tools.get(i);
                 int ring = Core.orbitRing(i);
                 int slot = Core.orbitSlotInRing(i);
                 int ringCount = Math.max(1, Core.orbitRingCount(total, ring));
@@ -153,7 +144,7 @@ public final class OrbitClient {
 
                 if (entry.stack == null)
                     entry.stack = com.dafeiyu.puzzlebackpack.util.PieceItems
-                            .stackOf(entry.itemId, 1);
+                            .stackOf(entry.itemId, 1, entry.tag);
                 if (entry.stack.isEmpty()) continue;
                 int light = LevelRenderer.getLightColor(mc.level,
                         BlockPos.containing(pos));

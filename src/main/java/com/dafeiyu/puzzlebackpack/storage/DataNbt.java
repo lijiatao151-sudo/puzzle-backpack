@@ -5,6 +5,8 @@ import com.dafeiyu.puzzlebackpack.core.Core.*;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.Tag;
+import java.util.ArrayList;
+import java.util.List;
 
 /**
  * NBT (de)serialization of BackpackData, incl. legacy migration.
@@ -41,8 +43,14 @@ public final class DataNbt {
         t.putLong("OfferSeed", d.offerSeed);
         t.putInt("OfferCount", d.offerCount);
         t.putInt("Pity", d.choicesSinceExpansion);
+        if (d.issuedOffer != null && d.issuedOfferCount == d.offerCount) {
+            int[] cards = d.issuedOffer.stream().mapToInt(Enum::ordinal).toArray();
+            t.putIntArray("OfferCards", cards);
+        }
         t.putLong("TickCounter", d.tickCounter);
         t.putString("BuildingItem", d.buildingItemId);
+        if (d.buildingTag != null && !d.buildingTag.isEmpty())
+            t.putString("BuildingTag", d.buildingTag);
         t.putInt("BuildingCount", d.buildingCount);
         t.putLong("Kills", d.totalKills);
         t.putLong("Blocks", d.totalBlocks);
@@ -65,6 +73,7 @@ public final class DataNbt {
             pt.putInt("Nutrition", p.nutrition);
             pt.putFloat("Saturation", p.saturation);
             pt.putString("Item", p.itemId == null ? "" : p.itemId);
+            if (p.tag != null && !p.tag.isEmpty()) pt.putString("Tag", p.tag);
             pieces.add(pt);
         }
         t.put("Pieces", pieces);
@@ -75,6 +84,7 @@ public final class DataNbt {
             st.putString("Item", s.itemId);
             st.putInt("Count", s.count);
             st.putInt("Dur", s.durability);
+            if (s.tag != null && !s.tag.isEmpty()) st.putString("Tag", s.tag);
             pouch.add(st);
         }
         t.put("Pouch", pouch);
@@ -101,11 +111,16 @@ public final class DataNbt {
             d.unlockStarterShape();
         }
         if (d.initialized && d.unlockedCount() < Core.START_UNLOCKED) {
-            // Corrupt/legacy mask: guarantee at least the starter cells.
+            // Corrupt/legacy mask: top up to exactly the starter count
+            // from the starter shape, never union past it.
             BackpackData starter = new BackpackData();
             starter.unlockStarterShape();
-            for (int i = 0; i < Core.GRID_CELLS; i++)
+            for (int i = 0; i < Core.GRID_CELLS
+                    && d.unlockedCount() < Core.START_UNLOCKED; i++)
                 if (starter.unlocked[i]) d.unlocked[i] = true;
+            for (int i = 0; i < Core.GRID_CELLS
+                    && d.unlockedCount() < Core.START_UNLOCKED; i++)
+                d.unlocked[i] = true;
         }
         d.speedBonusPercent = Math.max(0, Math.min(100000, t.getInt("SpeedBonus")));
         if (version < 3 && d.speedBonusPercent >= 50) {
@@ -119,18 +134,38 @@ public final class DataNbt {
         d.harvestBonus = Math.max(0, Math.min(1000, t.getInt("Harvest")));
         d.frugalPercent = Math.max(0, Math.min(80, t.getInt("Frugal")));
         d.killingStacks = Math.max(0, Math.min(5, t.getInt("Killing")));
-        d.autoTargetMask = Core.sanitizeTargetMask(
-                t.contains("TargetMask") ? t.getInt("TargetMask") : Core.DEFAULT_TARGET_MASK);
+        int rawMask = t.contains("TargetMask") ? t.getInt("TargetMask") : Core.DEFAULT_TARGET_MASK;
+        // Corrupt all-bits mask must not enable attacking players.
+        d.autoTargetMask = rawMask == -1 || rawMask == Core.ALL_TARGET_BITS
+                && t.getInt("Version") < 3
+                ? Core.DEFAULT_TARGET_MASK : Core.sanitizeTargetMask(rawMask);
         if (version < 3) d.autoTargetMask |= Core.TARGET_PET; // corrected default
         d.buildingMode = t.getBoolean("BuildingMode");
-        d.nextPieceId = Math.max(1, t.getInt("NextPieceId"));
+        d.nextPieceId = Math.max(1, Math.min(1000000, t.getInt("NextPieceId")));
         d.offerSeed = t.getLong("OfferSeed");
         d.offerCount = Math.max(0, t.getInt("OfferCount"));
         d.choicesSinceExpansion = Math.max(0, Math.min(2, t.getInt("Pity")));
+        if (t.contains("OfferCards")) {
+            List<UpgradeCard> issued = new ArrayList<>();
+            for (int ord : t.getIntArray("OfferCards")) {
+                if (ord >= 0 && ord < UpgradeCard.values().length
+                        && !issued.contains(UpgradeCard.values()[ord])
+                        && issued.size() < 3)
+                    issued.add(UpgradeCard.values()[ord]);
+            }
+            if (!issued.isEmpty()) {
+                d.issuedOffer = issued;
+                d.issuedOfferCount = d.offerCount;
+            }
+        }
         d.tickCounter = Math.max(0, t.getLong("TickCounter"));
         d.buildingItemId = t.getString("BuildingItem");
         d.buildingCount = Math.max(0, Math.min(Core.BUILDING_MAX, t.getInt("BuildingCount")));
-        if (d.buildingCount == 0) d.buildingItemId = "";
+        String btag = t.getString("BuildingTag");
+        d.buildingTag = btag.length() <= 8192 ? btag : "";
+        // Tagged (e.g. shulker) building items must never stack-duplicate.
+        if (!d.buildingTag.isEmpty() && d.buildingCount > 1) d.buildingCount = 1;
+        if (d.buildingCount == 0) { d.buildingItemId = ""; d.buildingTag = ""; }
         d.totalKills = Math.max(0, t.getLong("Kills"));
         d.totalBlocks = Math.max(0, t.getLong("Blocks"));
         d.totalEaten = Math.max(0, t.getLong("Eaten"));
@@ -143,20 +178,25 @@ public final class DataNbt {
             try { p.kind = PieceKind.valueOf(pt.getString("Kind")); } catch (Exception e) { continue; }
             try { p.tier = ToolTier.valueOf(pt.getString("Tier")); } catch (Exception e) { p.tier = ToolTier.WOOD; }
             try { p.material = Material.valueOf(pt.getString("Material")); } catch (Exception e) { p.material = Material.NONE; }
-            try { p.mode = ToolMode.valueOf(pt.getString("Mode")); } catch (Exception e) { p.mode = ToolMode.AUTO; }
+            try { p.mode = ToolMode.valueOf(pt.getString("Mode")); } catch (Exception e) { p.mode = ToolMode.MANUAL; } // corrupt mode: safe default
             p.x = pt.getInt("X"); p.y = pt.getInt("Y"); p.rotation = pt.getInt("Rot") & 3;
             p.inGrid = pt.getBoolean("InGrid");
             p.maxDurability = Math.max(0, Math.min(1000000, pt.getInt("MaxDur")));
             if (p.isTool() && p.maxDurability <= 0) p.maxDurability = p.tier.durability;
-            p.durability = Math.max(0, Math.min(p.maxDurability, pt.getInt("Dur")));
+            p.durability = pt.contains("Dur")
+                    ? Math.max(0, Math.min(p.maxDurability, pt.getInt("Dur")))
+                    : p.maxDurability; // missing Dur = undamaged
             p.cooldown = Math.max(0, Math.min(72000, pt.getInt("Cd")));
             p.puzzleSize = Math.max(1, Math.min(2, pt.getInt("PuzzleSize")));
-            p.count = Math.max(1, Math.min(999999, pt.getInt("Count")));
+            p.count = p.kind == PieceKind.MATERIAL
+                    ? Math.max(1, Math.min(999999, pt.getInt("Count"))) : 1;
             p.nutrition = Math.max(0, Math.min(100,
                     pt.contains("Nutrition") ? pt.getInt("Nutrition") : 5));
             float sat = pt.contains("Saturation") ? pt.getFloat("Saturation") : 6.0f;
             p.saturation = Float.isFinite(sat) ? Math.max(0f, Math.min(100f, sat)) : 6.0f;
             p.itemId = pt.getString("Item");
+            String ptag = pt.getString("Tag");
+            p.tag = ptag.length() <= 8192 ? ptag : "";
             // Duplicate ids (corrupt/merged saves) get fresh ids so byId stays unambiguous.
             if (p.id <= 0 || d.byId(p.id) != null) p.id = d.nextPieceId;
             // Pieces that no longer fit after migration go back to the tray.
@@ -169,9 +209,17 @@ public final class DataNbt {
         for (int i = 0; i < Math.min(pouch.size(), Core.POUCH_SLOTS); i++) {
             CompoundTag st = pouch.getCompound(i);
             d.pouch[i].itemId = st.getString("Item");
-            d.pouch[i].count = Math.max(0, Math.min(64, st.getInt("Count")));
+            int maxStack;
+            try {
+                maxStack = com.dafeiyu.puzzlebackpack.util.PieceItems
+                        .stackOf(d.pouch[i].itemId, 1).getMaxStackSize();
+            } catch (Throwable e) { maxStack = 64; } // registries not bootstrapped (tests)
+            d.pouch[i].count = Math.max(0, Math.min(
+                    maxStack > 0 ? maxStack : 64, st.getInt("Count")));
             int dur = st.contains("Dur") ? st.getInt("Dur") : -1;
             d.pouch[i].durability = dur < 0 ? -1 : Math.min(1000000, dur);
+            String stag = st.getString("Tag");
+            d.pouch[i].tag = stag.length() <= 8192 ? stag : "";
             if (d.pouch[i].count <= 0 || d.pouch[i].itemId.isEmpty()) d.pouch[i].clear();
         }
         return d;

@@ -88,7 +88,7 @@ public final class ClientSetup {
                     // puzzle XP bar above the vanilla experience bar
                     int barW = 182;
                     int x = screenW / 2 - barW / 2;
-                    int y = screenH - 29 - 8;
+                    int y = screenH - 54; // above hearts/armour rows
                     g.fill(x, y, x + barW, y + 3, 0xAA373737);
                     int need = Math.max(1, d.xpForNextLevel());
                     g.fill(x, y, x + Math.min(barW, barW * d.xp / need), y + 3, 0xFF35B6D9);
@@ -98,7 +98,7 @@ public final class ClientSetup {
 
                     // bottom-left building slot icon while placement is on
                     if (d.buildingMode && d.buildingCount > 0) {
-                        ItemStack stack = PieceItems.stackOf(d.buildingItemId, d.buildingCount);
+                        ItemStack stack = PieceItems.stackOf(d.buildingItemId, d.buildingCount, d.buildingTag);
                         g.renderItem(stack, 6, screenH - 24);
                         g.renderItemDecorations(mc.font, stack, 6, screenH - 24);
                         g.drawString(mc.font, Component.translatable("hud.puzzlebackpack.building_short"),
@@ -140,6 +140,7 @@ public final class ClientSetup {
                     x + 6, cy + 2, 0xFFAAAAAA, true);
             cy += 14;
         }
+        java.util.Map<Long, Piece> occ = d.occupancyMap(); // built once per frame
         for (Piece tool : tools) {
             // small icon
             g.pose().pushPose();
@@ -152,7 +153,7 @@ public final class ClientSetup {
                     : tool.mode == ToolMode.MANUAL ? 0xFFFFD54F : 0xFF888888;
             g.drawString(mc.font, tool.mode.letter, x + 19, cy + 2, modeColor, true);
             // segmented cooldown bar (filled = ready fraction)
-            int total = Math.max(1, d.effectiveCooldown(tool));
+            int total = Math.max(1, d.effectiveCooldown(tool, occ));
             float ready = tool.cooldown <= 0 ? 1.0f
                     : 1.0f - Math.min(1.0f, (float) tool.cooldown / total);
             int segments = 8, segW = 5;
@@ -166,14 +167,17 @@ public final class ClientSetup {
                     ? Math.round(100f * tool.durability / tool.maxDurability) : 0;
             g.drawString(mc.font, durPct + "%", x + 82, cy + 2, 0xFFCCCCCC, true);
             // ready / remaining seconds
-            if (tool.mode == ToolMode.DISABLED) {
+            if (tool.broken()) {
+                g.drawString(mc.font, Component.translatable("hud.puzzlebackpack.broken"),
+                        x + 112, cy + 2, 0xFFFF5555, true);
+            } else if (tool.mode == ToolMode.DISABLED) {
                 g.drawString(mc.font, Component.translatable("hud.puzzlebackpack.disabled"),
                         x + 112, cy + 2, 0xFF888888, true);
             } else if (tool.cooldown <= 0) {
                 g.drawString(mc.font, Component.translatable("hud.puzzlebackpack.ready"),
                         x + 112, cy + 2, 0xFF7CFC00, true);
             } else {
-                String secs = String.format("%.1fs", tool.cooldown / 20.0f);
+                String secs = String.format(java.util.Locale.ROOT, "%.1fs", tool.cooldown / 20.0f);
                 g.drawString(mc.font, secs, x + 112, cy + 2, 0xFFFFD54F, true);
             }
             cy += 14;
@@ -210,8 +214,8 @@ public final class ClientSetup {
     @SubscribeEvent
     public void onScreenOpening(ScreenEvent.Opening e) {
         Minecraft mc = Minecraft.getInstance();
-        // Creative players keep the vanilla creative inventory.
-        if (mc.player != null && mc.player.isCreative()) return;
+        // Creative/spectator players keep the vanilla inventory.
+        if (mc.player != null && (mc.player.isCreative() || mc.player.isSpectator())) return;
         if (e.getScreen() instanceof InventoryScreen) {
             e.setCanceled(true);
             ModNetwork.sendAction(new ActionPacket(Action.OPEN_BACKPACK));

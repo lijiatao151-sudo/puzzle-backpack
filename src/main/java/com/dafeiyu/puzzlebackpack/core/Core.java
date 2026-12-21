@@ -186,6 +186,7 @@ public final class Core {
         public int nutrition = 5;           // FOOD only (bread default)
         public float saturation = 6.0f;     // FOOD only
         public String itemId = "";          // source item, for icon/return
+        public String tag = "";             // serialized item NBT (enchantments etc.)
 
         public Piece() {}
         public Piece(int id, PieceKind kind) {
@@ -204,7 +205,7 @@ public final class Core {
             p.mode = mode; p.x = x; p.y = y; p.rotation = rotation; p.inGrid = inGrid;
             p.durability = durability; p.maxDurability = maxDurability; p.cooldown = cooldown;
             p.puzzleSize = puzzleSize; p.count = count;
-            p.nutrition = nutrition; p.saturation = saturation; p.itemId = itemId;
+            p.nutrition = nutrition; p.saturation = saturation; p.itemId = itemId; p.tag = tag;
             return p;
         }
     }
@@ -215,8 +216,10 @@ public final class Core {
         public int count = 0;
         /** Remaining tool durability, -1 = not a tool / full. */
         public int durability = -1;
+        /** Serialized item NBT so enchantments survive the pouch. */
+        public String tag = "";
         public boolean empty() { return count <= 0 || itemId.isEmpty(); }
-        public void clear() { itemId = ""; count = 0; durability = -1; }
+        public void clear() { itemId = ""; count = 0; durability = -1; tag = ""; }
     }
 
     public static final class BackpackData {
@@ -241,11 +244,18 @@ public final class Core {
         public int offerCount = 0;                  // rerolls/choices counter for offers
         /** Offers in a row without expansion; >=2 guarantees it (supplement pity). */
         public int choicesSinceExpansion = 0;
+        /** Issued offer snapshot: Esc/G reopen shows the same cards even
+         *  if pool availability changes meanwhile (no free reroll). */
+        public List<UpgradeCard> issuedOffer = null;
+        public int issuedOfferCount = -1;
+        /** Previous offer excluded on reroll so all three cards change. */
+        public List<UpgradeCard> rerollExcluded = null;
         public long tickCounter = 0;                // hourglass phase
         public final List<Piece> pieces = new ArrayList<>();   // grid + tray together
         public final PouchSlot[] pouch = new PouchSlot[POUCH_SLOTS];
         public String buildingItemId = "";
         public int buildingCount = 0;
+        public String buildingTag = "";   // block item NBT (e.g. shulker contents)
         public long totalKills = 0, totalBlocks = 0, totalEaten = 0;
 
         public BackpackData() { for (int i = 0; i < POUCH_SLOTS; i++) pouch[i] = new PouchSlot(); }
@@ -350,7 +360,8 @@ public final class Core {
             StringBuilder sb = new StringBuilder();
             for (Piece p : orbitTools())
                 sb.append(p.id).append(':').append(p.kind.ordinal()).append(':')
-                  .append(p.itemId).append(':').append(p.broken() ? 1 : 0).append(';');
+                  .append(p.itemId).append(':').append(p.broken() ? 1 : 0)
+                  .append(':').append(p.tag == null ? 0 : p.tag.hashCode()).append(';');
             return sb.toString();
         }
         public List<Piece> trayPieces() {
@@ -392,8 +403,8 @@ public final class Core {
             bread.itemId = "minecraft:bread";
             Piece bread2 = d.add(PieceKind.FOOD, true, 3, 3, 0);
             bread2.itemId = "minecraft:bread";
-            d.add(PieceKind.GEAR, true, 4, 3, 0); // touching the axe
-            // the 3 free cells (6,2)(5,3)(6,3) form the shovel's small-T shape
+            d.add(PieceKind.GEAR, true, 6, 1, 0); // right of the pickaxe (side gear)
+            // free cells (6,2)(4,3)(5,3)(6,3): shovel L-tromino fits at right
             // tray first entry: shovel, then materials + a 2-cell puzzle piece
             Piece shovel = d.add(PieceKind.SHOVEL, false, -1, -1, 0);
             shovel.itemId = "minecraft:wooden_shovel";
@@ -500,8 +511,8 @@ public final class Core {
         public Piece addMaterialCount(Material material, String itemId, int count) {
             if (count <= 0 || material == null || material == Material.NONE) return null;
             for (Piece p : pieces) {
-                if (p.kind == PieceKind.MATERIAL && p.material == material
-                        && Objects.equals(p.itemId, itemId)) {
+                if (p.kind == PieceKind.MATERIAL && p.material == material) {
+                    // Coal and charcoal are one material gain; merge them.
                     p.count = (int) Math.min(999999L, (long) p.count + count);
                     return p;
                 }
@@ -547,8 +558,14 @@ public final class Core {
         }
 
         public List<UpgradeCard> upgradeChoices() {
+            if (issuedOffer != null && issuedOfferCount == offerCount
+                    && !issuedOffer.isEmpty())
+                return new ArrayList<>(issuedOffer);
             List<UpgradeCard> pool = new ArrayList<>();
             for (UpgradeCard c : UpgradeCard.values()) if (cardAvailable(c)) pool.add(c);
+            if (rerollExcluded != null && pool.size() - rerollExcluded.size() >= 3)
+                pool.removeAll(rerollExcluded);
+            rerollExcluded = null;
             Random rng = new Random(offerSeed * 31L + offerCount * 1000003L + level);
             // Weighted sampling without replacement (Efraimidis-Spirakis keys).
             Map<UpgradeCard, Double> keys = new HashMap<>();
@@ -563,6 +580,8 @@ public final class Core {
                 if (out.size() >= 3) break;
                 if (!out.contains(c)) out.add(c);
             }
+            issuedOffer = new ArrayList<>(out);
+            issuedOfferCount = offerCount;
             return out;
         }
 
@@ -578,6 +597,7 @@ public final class Core {
             if (!offer.contains(card)) return false;
             pendingUpgrades--;
             noteOfferLeft(offer);
+            issuedOffer = null;
             offerCount++;
             switch (card) {
                 case BACKPACK -> {
@@ -605,8 +625,11 @@ public final class Core {
         public boolean reroll() {
             if (pendingUpgrades <= 0) return false;
             if (pouchCount("minecraft:gold_ingot") < 2) return false;
-            noteOfferLeft(upgradeChoices());
+            List<UpgradeCard> previous = upgradeChoices();
+            noteOfferLeft(previous);
             pouchConsume("minecraft:gold_ingot", 2);
+            rerollExcluded = previous;
+            issuedOffer = null;
             offerCount++;
             return true;
         }
@@ -619,11 +642,16 @@ public final class Core {
         }
 
         public boolean pouchCanFit(String itemId, int count, int maxStack) {
+            return pouchCanFit(itemId, count, maxStack, "");
+        }
+        public boolean pouchCanFit(String itemId, int count, int maxStack, String tag) {
             if (itemId == null || itemId.isEmpty() || count <= 0 || maxStack <= 0) return false;
+            String want = tag == null ? "" : tag;
             int space = 0;
             for (PouchSlot s : pouch) {
                 if (s.empty()) space += maxStack;
-                else if (s.itemId.equals(itemId)) space += Math.max(0, maxStack - s.count);
+                else if (s.itemId.equals(itemId) && want.equals(s.tag == null ? "" : s.tag))
+                    space += Math.max(0, maxStack - s.count);
             }
             return space >= count;
         }
@@ -635,13 +663,19 @@ public final class Core {
 
         /** Tool-aware add: remaining durability survives the pouch round-trip. */
         public int pouchAdd(String itemId, int count, int maxStack, int durability) {
+            return pouchAdd(itemId, count, maxStack, durability, "");
+        }
+        /** Full add: durability + item NBT (enchantments) survive the pouch. */
+        public int pouchAdd(String itemId, int count, int maxStack, int durability, String tag) {
+            String wantTag = tag == null ? "" : tag;
             if (itemId == null || itemId.isEmpty() || count <= 0 || maxStack <= 0)
                 return Math.max(0, count);
             int left = count;
             for (PouchSlot s : pouch) {
                 if (left <= 0) break;
                 if (!s.empty() && s.itemId.equals(itemId) && s.count < maxStack
-                        && s.durability == durability) {
+                        && s.durability == durability
+                        && wantTag.equals(s.tag == null ? "" : s.tag)) {
                     int put = Math.min(left, maxStack - s.count);
                     s.count += put; left -= put;
                 }
@@ -650,7 +684,8 @@ public final class Core {
                 if (left <= 0) break;
                 if (s.empty()) {
                     int put = Math.min(left, maxStack);
-                    s.itemId = itemId; s.count = put; s.durability = durability; left -= put;
+                    s.itemId = itemId; s.count = put; s.durability = durability;
+                    s.tag = wantTag; left -= put;
                 }
             }
             return left;
@@ -673,15 +708,20 @@ public final class Core {
         // ---------- Building slot ----------
         /** Only block items are accepted by the MC layer (bucket rejected). */
         public int buildingAdd(String itemId, int count) {
+            return buildingAdd(itemId, count, "");
+        }
+        public int buildingAdd(String itemId, int count, String tag) {
             if (itemId == null || itemId.isEmpty() || count <= 0) return Math.max(0, count);
-            if (buildingCount > 0 && !buildingItemId.equals(itemId)) return count;
+            String want = tag == null ? "" : tag;
+            if (buildingCount > 0 && (!buildingItemId.equals(itemId)
+                    || !want.equals(buildingTag == null ? "" : buildingTag))) return count;
             int put = Math.min(count, BUILDING_MAX - buildingCount);
-            if (put > 0) { buildingItemId = itemId; buildingCount += put; }
+            if (put > 0) { buildingItemId = itemId; buildingCount += put; buildingTag = want; }
             return count - put;
         }
         public boolean buildingTakeOne() {
             if (buildingCount <= 0) return false;
-            if (--buildingCount <= 0) { buildingCount = 0; buildingItemId = ""; }
+            if (--buildingCount <= 0) { buildingCount = 0; buildingItemId = ""; buildingTag = ""; }
             return true;
         }
 
@@ -696,7 +736,7 @@ public final class Core {
         }
 
         /** Occupancy map built once per adjacency query instead of rescanning. */
-        private Map<Long, Piece> occupancyMap() {
+        public Map<Long, Piece> occupancyMap() {
             Map<Long, Piece> map = new HashMap<>();
             for (Piece p : pieces) {
                 if (!p.inGrid) continue;
@@ -707,11 +747,14 @@ public final class Core {
 
         /** Materials whose bonus applies to this tool, incl. mirror copies. */
         public List<Material> materialsFor(Piece tool) {
+            return materialsFor(tool, occupancyMap());
+        }
+        public List<Material> materialsFor(Piece tool, Map<Long, Piece> occ) {
             List<Material> out = new ArrayList<>();
             if (!tool.inGrid) return out;
-            Map<Long, Piece> occ = occupancyMap();
             Set<Integer> seenDirect = new HashSet<>();
             Set<Integer> seenMirror = new HashSet<>();
+            Set<Material> seenKinds = new HashSet<>();
             for (int[] c : tool.cells()) {
                 int cx = tool.x + c[0], cy = tool.y + c[1];
                 for (int dir : new int[]{-1, 1}) {   // left/right only
@@ -720,12 +763,13 @@ public final class Core {
                     if (n.kind == PieceKind.MATERIAL) {
                         // A multi-cell tool touching one material twice
                         // still only gains its bonus once.
-                        if (seenDirect.add(n.id)) out.add(n.material);
-                    } else if (n.kind == PieceKind.MIRROR && seenMirror.add(n.id)) {
-                        // material - mirror - tool: copy the far material
-                        // gain; the copy stacks with a direct gain and
-                        // with copies from other mirrors.
-                        Piece far = occ.get(key(cx + dir * 2, cy));
+                        if (seenDirect.add(n.id) && seenKinds.add(n.material))
+                            out.add(n.material);
+                    } else if (dir < 0 && n.kind == PieceKind.MIRROR && seenMirror.add(n.id)) {
+                        // Card text: copy the LEFT material gain. Only
+                        // material - mirror - tool (left to right) counts;
+                        // the copy stacks with direct gains and other mirrors.
+                        Piece far = occ.get(key(cx - 2, cy));
                         if (far != null && far.kind == PieceKind.MATERIAL)
                             out.add(far.material);
                     }
@@ -754,9 +798,11 @@ public final class Core {
 
         /** All tools touching any cell of this piece (4-direction, one scan). */
         public List<Piece> neighbouringTools(Piece piece) {
+            return neighbouringTools(piece, occupancyMap());
+        }
+        public List<Piece> neighbouringTools(Piece piece, Map<Long, Piece> occ) {
             List<Piece> out = new ArrayList<>();
             if (!piece.inGrid) return out;
-            Map<Long, Piece> occ = occupancyMap();
             Set<Integer> seen = new HashSet<>();
             int[][] dirs = {{-1,0},{1,0},{0,-1},{0,1}};
             for (int[] c : piece.cells()) {
@@ -770,13 +816,47 @@ public final class Core {
             return out;
         }
 
+        /** Gears touching a piece on its left/right only (video). */
+        public List<Piece> sideGears(Piece piece) {
+            List<Piece> out = new ArrayList<>();
+            if (!piece.inGrid) return out;
+            Map<Long, Piece> occ = occupancyMap();
+            Set<Integer> seen = new HashSet<>();
+            for (int[] c : piece.cells()) {
+                int cx = piece.x + c[0], cy = piece.y + c[1];
+                for (int dir : new int[]{-1, 1}) {
+                    Piece n = occ.get(key(cx + dir, cy));
+                    if (n != null && n.kind == PieceKind.GEAR && seen.add(n.id)) out.add(n);
+                }
+            }
+            return out;
+        }
+        /** Tools touching a piece on its left/right only. */
+        public List<Piece> sideTools(Piece piece) {
+            List<Piece> out = new ArrayList<>();
+            if (!piece.inGrid) return out;
+            Map<Long, Piece> occ = occupancyMap();
+            Set<Integer> seen = new HashSet<>();
+            for (int[] c : piece.cells()) {
+                int cx = piece.x + c[0], cy = piece.y + c[1];
+                for (int dir : new int[]{-1, 1}) {
+                    Piece n = occ.get(key(cx + dir, cy));
+                    if (n != null && n.id != piece.id && n.isTool() && seen.add(n.id))
+                        out.add(n);
+                }
+            }
+            return out;
+        }
         public boolean gearAdjacent(Piece tool) {
-            return !neighboursOfKind(tool, PieceKind.GEAR).isEmpty();
+            return !sideGears(tool).isEmpty();
         }
 
         public int cooldownReductionPercent(Piece tool) {
+            return cooldownReductionPercent(tool, occupancyMap());
+        }
+        public int cooldownReductionPercent(Piece tool, Map<Long, Piece> occ) {
             int pct = 0;
-            for (Material m : materialsFor(tool)) {
+            for (Material m : materialsFor(tool, occ)) {
                 if (m == Material.COAL) pct += 20;       // supplement values
                 else if (m == Material.REDSTONE) pct += 15;
             }
@@ -784,8 +864,11 @@ public final class Core {
         }
 
         public int effectiveCooldown(Piece tool) {
+            return effectiveCooldown(tool, occupancyMap());
+        }
+        public int effectiveCooldown(Piece tool, Map<Long, Piece> occ) {
             double cd = tool.tier.baseCooldown(tool.kind);
-            cd *= (100 - cooldownReductionPercent(tool)) / 100.0;
+            cd *= (100 - cooldownReductionPercent(tool, occ)) / 100.0;
             cd *= 100.0 / (100 + speedBonusPercent);     // loop speed +5/+8 stacks
             return Math.max(4, (int) Math.ceil(cd));
         }
@@ -812,8 +895,8 @@ public final class Core {
         public void onToolTriggered(Piece tool) {
             tool.cooldown = effectiveCooldown(tool);
             Set<Integer> cut = new HashSet<>();
-            for (Piece gear : neighboursOfKind(tool, PieceKind.GEAR))
-                for (Piece other : neighbouringTools(gear)) cut.add(other.id);
+            for (Piece gear : sideGears(tool))
+                for (Piece other : sideTools(gear)) cut.add(other.id);
             for (Piece p : pieces)
                 if (p.id != tool.id && cut.contains(p.id))
                     p.cooldown = Math.max(0, p.cooldown - 40);
@@ -824,9 +907,11 @@ public final class Core {
             for (Piece p : pieces) if (p.cooldown > 0) p.cooldown--;
             // Hourglass: every 10s refresh cooldowns of neighbouring tools.
             if (tickCounter % HOURGLASS_PERIOD_TICKS == 0) {
+                Map<Long, Piece> occ = null; // shared by all hourglasses
                 for (Piece h : pieces) {
                     if (h.kind != PieceKind.HOURGLASS || !h.inGrid) continue;
-                    for (Piece p : neighbouringTools(h)) p.cooldown = 0;
+                    if (occ == null) occ = occupancyMap();
+                    for (Piece p : neighbouringTools(h, occ)) p.cooldown = 0;
                 }
             }
         }

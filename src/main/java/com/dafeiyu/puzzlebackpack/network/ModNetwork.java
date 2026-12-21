@@ -28,7 +28,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Supplier;
 
 public final class ModNetwork {
-    private static final String PROTOCOL = "2"; // + orbit/strike packets
+    private static final String PROTOCOL = "3"; // orbit entries carry item NBT
     public static final SimpleChannel CHANNEL = NetworkRegistry.newSimpleChannel(
             new ResourceLocation(PuzzleBackpackMod.MODID, "main"),
             () -> PROTOCOL, PROTOCOL::equals, PROTOCOL::equals);
@@ -80,26 +80,27 @@ public final class ModNetwork {
     /** A player's AUTO orbit tool list, broadcast to tracking players. */
     public static final class OrbitPacket {
         public final UUID player;
-        public final List<OrbitClient.Entry> entries;
-        public OrbitPacket(UUID player, List<OrbitClient.Entry> entries) {
+        public final List<OrbitEntry> entries;
+        public OrbitPacket(UUID player, List<OrbitEntry> entries) {
             this.player = player; this.entries = entries;
         }
         static void encode(OrbitPacket p, FriendlyByteBuf buf) {
             buf.writeUUID(p.player);
             buf.writeVarInt(p.entries.size());
-            for (OrbitClient.Entry e : p.entries) {
+            for (OrbitEntry e : p.entries) {
                 buf.writeVarInt(e.pieceId);
                 buf.writeUtf(e.itemId == null ? "" : e.itemId);
                 buf.writeBoolean(e.broken);
+                buf.writeUtf(e.tag == null ? "" : e.tag);
             }
         }
         static OrbitPacket decode(FriendlyByteBuf buf) {
             UUID player = buf.readUUID();
-            int n = Math.min(64, buf.readVarInt());
-            List<OrbitClient.Entry> entries = new ArrayList<>(n);
+            int n = Math.max(0, Math.min(64, buf.readVarInt()));
+            List<OrbitEntry> entries = new ArrayList<>(n);
             for (int i = 0; i < n; i++)
-                entries.add(new OrbitClient.Entry(buf.readVarInt(),
-                        buf.readUtf(256), buf.readBoolean()));
+                entries.add(new OrbitEntry(buf.readVarInt(),
+                        buf.readUtf(256), buf.readBoolean(), buf.readUtf(8192)));
             return new OrbitPacket(player, entries);
         }
         static void handle(OrbitPacket p, Supplier<NetworkEvent.Context> ctx) {
@@ -147,13 +148,13 @@ public final class ModNetwork {
     public static void register() {
         int id = 0;
         CHANNEL.registerMessage(id++, ActionPacket.class, ActionPacket::encode, ActionPacket::decode,
-                ActionPacket::handle);
+                ActionPacket::handle, java.util.Optional.of(NetworkDirection.PLAY_TO_SERVER));
         CHANNEL.registerMessage(id++, SyncPacket.class, SyncPacket::encode, SyncPacket::decode,
-                SyncPacket::handle);
+                SyncPacket::handle, java.util.Optional.of(NetworkDirection.PLAY_TO_CLIENT));
         CHANNEL.registerMessage(id++, OrbitPacket.class, OrbitPacket::encode, OrbitPacket::decode,
-                OrbitPacket::handle);
+                OrbitPacket::handle, java.util.Optional.of(NetworkDirection.PLAY_TO_CLIENT));
         CHANNEL.registerMessage(id++, StrikePacket.class, StrikePacket::encode, StrikePacket::decode,
-                StrikePacket::handle);
+                StrikePacket::handle, java.util.Optional.of(NetworkDirection.PLAY_TO_CLIENT));
     }
 
     public static void sync(ServerPlayer player) {
@@ -167,12 +168,12 @@ public final class ModNetwork {
 
     private static OrbitPacket orbitPacketOf(ServerPlayer player) {
         BackpackData d = PlayerData.get(player);
-        List<OrbitClient.Entry> entries = new ArrayList<>();
+        List<OrbitEntry> entries = new ArrayList<>();
         for (Piece p : d.orbitTools()) {
             String itemId = p.itemId;
             if (itemId == null || itemId.isEmpty())
                 itemId = PieceItems.idOf(PieceItems.iconStack(p));
-            entries.add(new OrbitClient.Entry(p.id, itemId, p.broken()));
+            entries.add(new OrbitEntry(p.id, itemId, p.broken(), p.tag));
         }
         return new OrbitPacket(player.getUUID(), entries);
     }

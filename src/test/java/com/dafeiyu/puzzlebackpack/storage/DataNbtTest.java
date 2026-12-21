@@ -53,7 +53,8 @@ class DataNbtTest {
         assertEquals(60, d.maxHealth());
         assertEquals(80, d.frugalPercent);
         assertEquals(5, d.killingStacks);
-        assertEquals(Core.ALL_TARGET_BITS, d.autoTargetMask);
+        assertEquals(Core.DEFAULT_TARGET_MASK, d.autoTargetMask,
+                "corrupt all-bits mask falls back to safe default (player off)");
         assertEquals(2, d.choicesSinceExpansion);
         assertEquals(0, d.tickCounter);
         assertEquals(0, d.totalKills);

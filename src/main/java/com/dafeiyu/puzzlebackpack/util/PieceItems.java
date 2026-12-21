@@ -2,8 +2,12 @@ package com.dafeiyu.puzzlebackpack.util;
 
 import com.dafeiyu.puzzlebackpack.PuzzleBackpackMod;
 import com.dafeiyu.puzzlebackpack.core.Core.*;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.TagParser;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.item.*;
+import net.minecraft.world.item.enchantment.Enchantment;
+import net.minecraft.world.item.enchantment.EnchantmentHelper;
 import net.minecraftforge.registries.ForgeRegistries;
 
 /** Mapping between vanilla items and puzzle pieces. */
@@ -27,6 +31,32 @@ public final class PieceItems {
     public static ItemStack stackOf(String id, int count) {
         Item item = itemOf(id);
         return item == Items.AIR ? ItemStack.EMPTY : new ItemStack(item, count);
+    }
+
+    /** Serialized item NBT (enchantments, name, contents); "" when none. */
+    public static String tagOf(ItemStack stack) {
+        if (stack == null || stack.isEmpty() || !stack.hasTag()) return "";
+        CompoundTag tag = stack.getTag().copy();
+        // Durability is tracked separately (Piece/PouchSlot.durability);
+        // a stale Damage in the tag must never roll it back.
+        tag.remove("Damage");
+        return tag.isEmpty() ? "" : tag.toString();
+    }
+
+    /** Stack with serialized NBT re-applied; corrupt tags are dropped. */
+    public static ItemStack stackOf(String id, int count, String tag) {
+        ItemStack stack = stackOf(id, count);
+        if (!stack.isEmpty() && tag != null && !tag.isEmpty()) {
+            try { stack.setTag(TagParser.parseTag(tag)); }
+            catch (Exception e) { /* corrupt tag: keep plain stack */ }
+        }
+        return stack;
+    }
+
+    /** Enchantment level on a piece's stored item NBT (0 when absent). */
+    public static int enchantLevel(Piece p, Enchantment enchantment) {
+        if (p == null || p.tag == null || p.tag.isEmpty()) return 0;
+        return EnchantmentHelper.getItemEnchantmentLevel(enchantment, iconStack(p));
     }
 
     public static boolean isBlockItem(String id) {
@@ -93,7 +123,7 @@ public final class PieceItems {
 
     public static ItemStack iconStack(Piece p) {
         if (p.itemId != null && !p.itemId.isEmpty()) {
-            ItemStack s = stackOf(p.itemId, 1);
+            ItemStack s = stackOf(p.itemId, 1, p.tag);
             if (!s.isEmpty()) return s;
         }
         Item item = switch (p.kind) {

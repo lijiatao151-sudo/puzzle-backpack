@@ -8,6 +8,8 @@ import com.dafeiyu.puzzlebackpack.network.ModNetwork.ActionPacket;
 import com.dafeiyu.puzzlebackpack.storage.PlayerData;
 import com.dafeiyu.puzzlebackpack.util.PieceItems;
 import net.minecraft.network.chat.Component;
+import net.minecraft.sounds.SoundEvents;
+import net.minecraft.sounds.SoundSource;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.MenuProvider;
 import net.minecraft.world.entity.EquipmentSlot;
@@ -57,10 +59,11 @@ public final class ServerActions {
     }
 
     public static int routeStack(ServerPlayer player, ItemStack stack) {
-        if (stack.isEmpty() || PieceItems.idOf(stack).isEmpty()) return 0;
+        if (stack.isEmpty()) return 0;
+        if (PieceItems.idOf(stack).isEmpty()) return stack.getCount(); // unroutable: stays
         BackpackData d = PlayerData.get(player);
         int remainder = d.pouchAdd(PieceItems.idOf(stack), stack.getCount(),
-                stack.getMaxStackSize(), remainingDurability(stack));
+                stack.getMaxStackSize(), remainingDurability(stack), PieceItems.tagOf(stack));
         if (remainder > 0 && !player.isCreative()) {
             ItemStack drop = stack.copy();
             drop.setCount(remainder);
@@ -71,10 +74,11 @@ public final class ServerActions {
 
     /** Route without dropping overflow (pickup / world drops stay in world). */
     public static int routeStackNoDrop(ServerPlayer player, ItemStack stack) {
-        if (stack.isEmpty() || PieceItems.idOf(stack).isEmpty()) return 0;
+        if (stack.isEmpty()) return 0;
+        if (PieceItems.idOf(stack).isEmpty()) return stack.getCount(); // stays on ground
         BackpackData d = PlayerData.get(player);
         return d.pouchAdd(PieceItems.idOf(stack), stack.getCount(),
-                stack.getMaxStackSize(), remainingDurability(stack));
+                stack.getMaxStackSize(), remainingDurability(stack), PieceItems.tagOf(stack));
     }
 
     public static void openBackpack(ServerPlayer player) {
@@ -102,7 +106,22 @@ public final class ServerActions {
     }
 
     public static void handle(ServerPlayer player, ActionPacket p) {
+        // Survival-only mod: creative/spectator clients cannot edit state
+        // (sync requests still answered so HUD state stays consistent).
+        if ((player.isCreative() || player.isSpectator() || !player.isAlive())
+                && p.action != ModNetwork.Action.REQUEST_SYNC) {
+            ModNetwork.sync(player);
+            return;
+        }
         BackpackData d = PlayerData.get(player);
+        // Rate-limit first, including rejected packets, so floods cannot
+        // force full-NBT sync replies.
+        if (p.action != ModNetwork.Action.REQUEST_SYNC) {
+            long now0 = player.level().getGameTime();
+            Long last0 = LAST_ACTION.get(player.getUUID());
+            if (last0 != null && now0 - last0 < 1) return;
+            LAST_ACTION.put(player.getUUID(), now0);
+        }
         // Grid/pouch/tray edits are only legitimate with the menu open;
         // a hacked client must not rearrange state from anywhere.
         boolean menuAction = switch (p.action) {
@@ -114,15 +133,6 @@ public final class ServerActions {
         if (menuAction && !(player.containerMenu instanceof BackpackMenu)) {
             ModNetwork.sync(player);
             return;
-        }
-        // Light rate limit on state-changing actions (legit clicks are
-        // far slower than this; it only stops packet floods).
-        if (p.action != ModNetwork.Action.REQUEST_SYNC
-                && p.action != ModNetwork.Action.OPEN_BACKPACK) {
-            long now = player.level().getGameTime();
-            Long last = LAST_ACTION.get(player.getUUID());
-            if (last != null && now - last < 1) return;
-            LAST_ACTION.put(player.getUUID(), now);
         }
         boolean changed = false;
         switch (p.action) {
@@ -172,6 +182,21 @@ public final class ServerActions {
             case BUILDING_CLICK -> changed = buildingClick(player, d);
             case TOGGLE_BUILDING_MODE -> { d.buildingMode = !d.buildingMode; changed = true; }
         }
+        if (changed) {
+            // Small feedback sounds (place / split / pick card / reroll).
+            var sound = switch (p.action) {
+                case PLACE_PUZZLE, MOVE_PIECE -> SoundEvents.STONE_PLACE;
+                case SPLIT_PUZZLE -> SoundEvents.ITEM_BREAK;
+                case CHOOSE_UPGRADE -> SoundEvents.EXPERIENCE_ORB_PICKUP;
+                case REROLL -> SoundEvents.UI_BUTTON_CLICK.value();
+                case CYCLE_MODE, TOGGLE_TARGET, TOGGLE_BUILDING_MODE ->
+                        SoundEvents.UI_BUTTON_CLICK.value();
+                default -> null;
+            };
+            if (sound != null)
+                player.level().playSound(null, player.getX(), player.getY(),
+                        player.getZ(), sound, SoundSource.PLAYERS, 0.6f, 1.0f);
+        }
         // Always sync (client correction), only persist real changes.
         if (changed) syncAndSave(player);
         else ModNetwork.sync(player);
@@ -186,27 +211,29 @@ public final class ServerActions {
         ItemStack offhand = player.getOffhandItem();
         if (!offhand.isEmpty()) {
             String itemId = PieceItems.idOf(offhand);
-            if (d.pouchCanFit(itemId, offhand.getCount(), offhand.getMaxStackSize())) {
-                d.pouchAdd(itemId, offhand.getCount(), offhand.getMaxStackSize(),
-                        remainingDurability(offhand));
+            int remainder = d.pouchAdd(itemId, offhand.getCount(),
+                    offhand.getMaxStackSize(), remainingDurability(offhand),
+                    PieceItems.tagOf(offhand));
+            if (remainder <= 0) {
                 player.setItemSlot(EquipmentSlot.OFFHAND, ItemStack.EMPTY);
                 return true;
             }
-            return false;
+            offhand.setCount(remainder); // only what fit left the hand
+            return true;
         }
-        int pick = -1, fallback = -1;
+        int pick = -1;
         for (int i = 0; i < d.pouch.length; i++) {
             PouchSlot s = d.pouch[i];
             if (s.empty() || s.itemId.equals("minecraft:gold_ingot")) continue;
             if (PieceItems.itemOf(s.itemId) instanceof BucketItem) { pick = i; break; }
-            // Prefer usable non-block items; blocks belong in the building slot.
+            // Usable non-block items only; blocks belong in the
+            // building slot and are never pulled into the offhand.
             if (pick < 0 && !PieceItems.isBlockItem(s.itemId)) pick = i;
-            if (fallback < 0) fallback = i;
         }
-        if (pick < 0) pick = fallback;
         if (pick < 0) return false;
         PouchSlot slot = d.pouch[pick];
-        ItemStack out = PieceItems.stackOf(slot.itemId, slot.count);
+        ItemStack out = PieceItems.stackOf(slot.itemId, slot.count, slot.tag);
+        if (out.isEmpty()) return false; // invalid id: keep the slot, lose nothing
         if (slot.durability >= 0 && out.isDamageableItem())
             out.setDamageValue(Math.max(0, out.getMaxDamage() - slot.durability));
         player.setItemSlot(EquipmentSlot.OFFHAND, out);
@@ -226,7 +253,7 @@ public final class ServerActions {
         if (stack.isEmpty()) return false;
         int count = piece.kind == PieceKind.MATERIAL ? Math.max(1, piece.count) : 1;
         int remainder = d.pouchAdd(itemId, count, stack.getMaxStackSize(),
-                piece.isTool() ? piece.durability : -1);
+                piece.isTool() ? piece.durability : -1, piece.tag);
         if (remainder <= 0) {
             d.pieces.remove(piece);
             return true;
@@ -256,7 +283,12 @@ public final class ServerActions {
             if (player.containerMenu instanceof BackpackMenu menu) {
                 for (int i = 0; i < menu.craftSlots().getContainerSize(); i++) {
                     if (menu.craftSlots().getItem(i).isEmpty()) {
-                        menu.craftSlots().setItem(i, PieceItems.stackOf(itemId, 1));
+                        ItemStack craftStack = PieceItems.stackOf(itemId, 1, slot.tag);
+                        if (craftStack.isEmpty()) return false;
+                        if (slot.durability >= 0 && craftStack.isDamageableItem())
+                            craftStack.setDamageValue(Math.max(0,
+                                    craftStack.getMaxDamage() - slot.durability));
+                        menu.craftSlots().setItem(i, craftStack);
                         if (--slot.count <= 0) slot.clear();
                         menu.slotsChanged(menu.craftSlots());
                         return true;
@@ -266,7 +298,10 @@ public final class ServerActions {
             return false;
         }
 
-        ItemStack stack = PieceItems.stackOf(itemId, 1);
+        ItemStack stack = PieceItems.stackOf(itemId, 1, slot.tag);
+        if (stack.isEmpty()) return false; // invalid id: keep slot contents
+        if (slot.durability >= 0 && stack.isDamageableItem())
+            stack.setDamageValue(Math.max(0, stack.getMaxDamage() - slot.durability));
         EquipmentSlot equip = player.getEquipmentSlotForItem(stack);
         if (equip.getType() == EquipmentSlot.Type.ARMOR && player.getItemBySlot(equip).isEmpty()) {
             player.setItemSlot(equip, stack);
@@ -281,6 +316,7 @@ public final class ServerActions {
                 d.addMaterialCount(piece.material, itemId, slot.count);
                 slot.clear();
             } else {
+                piece.tag = slot.tag == null ? "" : slot.tag;
                 if (slot.durability >= 0 && piece.isTool())
                     piece.durability = Math.min(piece.maxDurability, slot.durability);
                 d.nextPieceId++;
@@ -292,7 +328,7 @@ public final class ServerActions {
 
         if (PieceItems.isBlockItem(itemId)) {
             int before = slot.count;
-            int remainder = d.buildingAdd(itemId, slot.count);
+            int remainder = d.buildingAdd(itemId, slot.count, slot.tag);
             slot.count = remainder;
             if (slot.count <= 0) slot.clear();
             return remainder < before;
@@ -300,7 +336,7 @@ public final class ServerActions {
 
         // Bucket and other non-convertible usable items: manual offhand use.
         if (!itemId.equals("minecraft:gold_ingot") && player.getOffhandItem().isEmpty()) {
-            ItemStack out = PieceItems.stackOf(itemId, slot.count);
+            ItemStack out = PieceItems.stackOf(itemId, slot.count, slot.tag);
             if (slot.durability >= 0 && out.isDamageableItem())
                 out.setDamageValue(Math.max(0, out.getMaxDamage() - slot.durability));
             player.setItemSlot(EquipmentSlot.OFFHAND, out);
@@ -313,15 +349,18 @@ public final class ServerActions {
     private static boolean buildingClick(ServerPlayer player, BackpackData d) {
         if (d.buildingCount <= 0) return false;
         if (!PieceItems.isBlockItem(d.buildingItemId)) {
-            d.buildingCount = 0; d.buildingItemId = "";
+            // Corrupt/non-block data: hand it back, never silently delete.
+            ItemStack back = PieceItems.stackOf(d.buildingItemId, d.buildingCount, d.buildingTag);
+            if (!back.isEmpty()) routeStack(player, back);
+            d.buildingCount = 0; d.buildingItemId = ""; d.buildingTag = "";
             return true;
         }
-        ItemStack stack = PieceItems.stackOf(d.buildingItemId, d.buildingCount);
+        ItemStack stack = PieceItems.stackOf(d.buildingItemId, d.buildingCount, d.buildingTag);
         int remainder = d.pouchAdd(d.buildingItemId, d.buildingCount,
-                stack.isEmpty() ? 64 : stack.getMaxStackSize());
+                stack.isEmpty() ? 64 : stack.getMaxStackSize(), -1, d.buildingTag);
         boolean moved = remainder < d.buildingCount;
         d.buildingCount = remainder;
-        if (d.buildingCount <= 0) { d.buildingCount = 0; d.buildingItemId = ""; }
+        if (d.buildingCount <= 0) { d.buildingCount = 0; d.buildingItemId = ""; d.buildingTag = ""; }
         return moved;
     }
 }
