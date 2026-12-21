@@ -91,6 +91,7 @@ public final class ServerActions {
 
     public static void openBackpack(ServerPlayer player) {
         if (!player.isAlive()) return;
+        migrateTrayItems(player, PlayerData.get(player));
         // Never stomp another open container (chest/crafting/...): the
         // backpack only opens from no menu (or refreshes its own).
         if (player.containerMenu != player.inventoryMenu
@@ -196,7 +197,7 @@ public final class ServerActions {
         boolean menuAction = switch (p.action) {
             case MOVE_PIECE, PIECE_TO_TRAY, PIECE_TO_POUCH, SPLIT_PUZZLE,
                  PLACE_PUZZLE, CYCLE_MODE, TOGGLE_TARGET, POUCH_CLICK, SWAP_PIECES,
-                 BUILDING_CLICK -> true;
+                 BUILDING_CLICK, POUCH_TO_GRID -> true;
             default -> false;
         };
         if (menuAction && (!(player.containerMenu instanceof BackpackMenu menu)
@@ -204,6 +205,7 @@ public final class ServerActions {
             ModNetwork.sync(player);
             return;
         }
+        if (menuAction) migrateTrayItems(player, d);
         boolean changed = false;
         switch (p.action) {
             case OPEN_BACKPACK -> {
@@ -228,7 +230,7 @@ public final class ServerActions {
                 return;
             }
             case MOVE_PIECE -> changed = d.movePiece(p.a, p.b, p.c, p.d);
-            case PIECE_TO_TRAY -> changed = d.pieceToTray(p.a);
+            case PIECE_TO_TRAY -> changed = pieceToPouch(player, d, p.a); // legacy: tray is puzzle-only
             case PIECE_TO_POUCH -> changed = pieceToPouch(player, d, p.a);
             case SPLIT_PUZZLE -> changed = d.splitPuzzle(p.a);
             case PLACE_PUZZLE -> changed = d.placePuzzlePiece(p.a, p.b, p.c, p.d);
@@ -258,13 +260,16 @@ public final class ServerActions {
             }
             case REROLL -> changed = d.reroll();
             case POUCH_CLICK -> changed = pouchClick(player, d, p.a, p.b != 0);
+            case POUCH_TO_GRID -> changed = pouchToGrid(player, d, p.a, p.b, p.c, p.d);
             case BUILDING_CLICK -> changed = buildingClick(player, d);
             case TOGGLE_BUILDING_MODE -> { d.buildingMode = !d.buildingMode; changed = true; }
         }
+        if (changed && p.action == ModNetwork.Action.CHOOSE_UPGRADE)
+            migrateTrayItems(player, d); // gear/mirror/hourglass -> pouch
         if (changed) {
             // Small feedback sounds (place / split / pick card / reroll).
             var sound = switch (p.action) {
-                case PLACE_PUZZLE, MOVE_PIECE -> SoundEvents.STONE_PLACE;
+                case PLACE_PUZZLE, MOVE_PIECE, POUCH_TO_GRID -> SoundEvents.STONE_PLACE;
                 case SPLIT_PUZZLE -> SoundEvents.ITEM_BREAK;
                 case CHOOSE_UPGRADE -> SoundEvents.EXPERIENCE_ORB_PICKUP;
                 case REROLL -> SoundEvents.UI_BUTTON_CLICK.value();
@@ -328,7 +333,7 @@ public final class ServerActions {
         // Puzzle pieces never return to the pouch (would dupe split
         // singles) -- except on a full 54/54 board, where leftovers
         // would otherwise strand in the tray forever.
-        if (piece == null || piece.inGrid) return false;
+        if (piece == null) return false; // grid pieces drag back too
         if (piece.kind == PieceKind.PUZZLE
                 && d.unlockedCount() < Core.GRID_CELLS) return false;
         String itemId = piece.itemId;
@@ -363,6 +368,70 @@ public final class ServerActions {
             return true;
         }
         return false;
+    }
+
+    /**
+     * Drag a pouch item straight into the grid (0.8.0): wooden sword
+     * etc. never pass through the tray. Server validates shape,
+     * unlocked cells and collision before consuming the pouch slot.
+     * Materials land as one stacked cell (or merge onto a same-material
+     * grid piece); everything else consumes exactly one item.
+     */
+    private static boolean pouchToGrid(ServerPlayer player, BackpackData d,
+                                       int index, int x, int y, int rotation) {
+        if (index < 0 || index >= d.pouch.length) return false;
+        PouchSlot slot = d.pouch[index];
+        if (slot.empty()) return false;
+        Piece piece = PieceItems.toPiece(slot.itemId, -1);
+        if (piece == null || piece.kind == PieceKind.PUZZLE) return false;
+        piece.tag = slot.tag == null ? "" : slot.tag;
+        if (piece.kind == PieceKind.MATERIAL) {
+            // Drop onto a same-material grid piece merges the stack.
+            for (Piece gp : d.gridPieces()) {
+                if (gp.kind == PieceKind.MATERIAL && gp.material == piece.material
+                        && gp.x == x && gp.y == y
+                        && piece.tag.equals(gp.tag == null ? "" : gp.tag)) {
+                    gp.count = (int) Math.min(999999L, (long) gp.count + slot.count);
+                    slot.clear();
+                    return true;
+                }
+            }
+            piece.count = Math.max(1, Math.min(999999, slot.count));
+        }
+        if (!d.canPlace(piece, x, y, rotation)) return false;
+        try {
+            if (slot.mode != null && !slot.mode.isEmpty())
+                piece.mode = ToolMode.valueOf(slot.mode);
+        } catch (Exception ignored) { }
+        if (slot.durability >= 0 && piece.isTool())
+            piece.durability = Math.min(piece.maxDurability, slot.durability);
+        piece.id = d.allocPieceId();
+        piece.inGrid = true; piece.x = x; piece.y = y; piece.rotation = rotation & 3;
+        d.pieces.add(piece);
+        if (piece.kind == PieceKind.MATERIAL) slot.clear();
+        else if (--slot.count <= 0) slot.clear();
+        return true;
+    }
+
+    /**
+     * Tray is puzzle-only: legacy non-puzzle tray pieces (old saves,
+     * card overflow) move into the pouch; overflow drops at the feet
+     * instead of stranding invisibly.
+     */
+    public static void migrateTrayItems(ServerPlayer player, BackpackData d) {
+        for (Piece piece : d.strandedPieces()) {
+            if (pieceToPouch(player, d, piece.id)) continue;
+            Piece left = d.byId(piece.id);
+            if (left == null) continue;
+            int count = left.kind == PieceKind.MATERIAL ? Math.max(1, left.count) : 1;
+            ItemStack stack = PieceItems.stackOf(left.itemId, count, left.tag);
+            if (!stack.isEmpty()) {
+                if (left.isTool() && stack.isDamageableItem())
+                    stack.setDamageValue(Math.max(0, stack.getMaxDamage() - left.durability));
+                routeStack(player, stack); // pouch first, overflow at feet
+            }
+            d.pieces.remove(left);
+        }
     }
 
     /**
@@ -412,23 +481,24 @@ public final class ServerActions {
 
         Piece piece = PieceItems.toPiece(itemId, d.nextPieceId);
         if (piece != null) {
-            if (piece.kind == PieceKind.MATERIAL) {
-                // One cell, stacked count (e.g. coal x46).
-                d.addMaterialCount(piece.material, itemId, slot.count, slot.tag == null ? "" : slot.tag);
-                slot.clear();
-            } else {
+            if (piece.kind == PieceKind.PUZZLE) {
+                // The one thing the tray holds.
+                piece.id = d.allocPieceId();
                 piece.tag = slot.tag == null ? "" : slot.tag;
-                try {
-                    if (slot.mode != null && !slot.mode.isEmpty())
-                        piece.mode = ToolMode.valueOf(slot.mode);
-                } catch (Exception ignored) { }
-                if (slot.durability >= 0 && piece.isTool())
-                    piece.durability = Math.min(piece.maxDurability, slot.durability);
-                piece.id = d.allocPieceId(); // never reuse a live id
                 d.pieces.add(piece);
                 if (--slot.count <= 0) slot.clear();
+                return true;
             }
-            return true;
+            if (piece.kind == PieceKind.MATERIAL) {
+                // Click merges into an existing grid material piece;
+                // otherwise drag it into the grid (POUCH_TO_GRID).
+                if (d.addMaterialCount(piece.material, itemId, slot.count,
+                        slot.tag == null ? "" : slot.tag) == null) return false;
+                slot.clear();
+                return true;
+            }
+            // Tools/food/gear/mirror/hourglass: drag pouch -> grid.
+            return false;
         }
 
         if (PieceItems.isBlockItem(itemId)) {

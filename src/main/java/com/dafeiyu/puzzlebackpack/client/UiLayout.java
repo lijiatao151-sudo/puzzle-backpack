@@ -31,14 +31,19 @@ public final class UiLayout {
     public static final int HINT_Y = 218;
     public static final int PENDING_Y = 232;
 
-    // right panel
+    // right side: FOUR separate floating panels (video), 4px gaps:
+    // pouch 0..58, building 62..102, tray 106..206, targets 210..248
+    public static final int POUCH_PANEL_Y = 0, POUCH_PANEL_H = 58;
+    public static final int BUILDING_PANEL_Y = 62, BUILDING_PANEL_H = 40;
+    public static final int TRAY_PANEL_Y = 106, TRAY_PANEL_H = 100;
+    public static final int TARGET_PANEL_Y = 210, TARGET_PANEL_H = 38;
     public static final int POUCH_X = RIGHT_X + 8, POUCH_Y = 18;      // 3x2
-    public static final int BUILDING_X = RIGHT_X + 8, BUILDING_Y = 70;
-    public static final int TRAY_X = RIGHT_X + 8, TRAY_Y = 104;
-    public static final int TRAY_ENTRY_W = 72, TRAY_ENTRY_H = 26, TRAY_STEP = 28;
+    public static final int BUILDING_X = RIGHT_X + 8, BUILDING_Y = 80;
+    public static final int TRAY_X = RIGHT_X + 8, TRAY_Y = 124;
+    public static final int TRAY_ENTRY_W = 72, TRAY_ENTRY_H = 22, TRAY_STEP = 24;
     public static final int TRAY_PER_PAGE = 3;
-    public static final int TRAY_HINT_Y = TRAY_Y + TRAY_PER_PAGE * TRAY_STEP + 2;
-    public static final int TARGET_Y = TRAY_HINT_Y + 14;              // rows of 3 + 2
+    public static final int TRAY_HINT_Y = TRAY_Y + TRAY_PER_PAGE * TRAY_STEP; // 196
+    public static final int TARGET_Y = 216;                           // rows of 3 + 2
     public static final int TARGET_BTN_W = 24, TARGET_BTN_H = 14, TARGET_STEP_Y = 16;
 
     // vanilla-ish palette

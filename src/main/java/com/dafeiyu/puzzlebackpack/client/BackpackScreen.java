@@ -26,11 +26,16 @@ import java.util.List;
  * Interactions: hold-drag pieces (click-to-pick/click-to-place also
  * works), drag tray puzzle pieces
  * onto locked cells to unlock them, R rotate, right-click tool cycles
- * auto/manual/disabled, right-click tray puzzle splits it, Alt/Shift
- * click moves a piece to the tray / back to the pouch, F swaps offhand.
+ * auto/manual/disabled, right-click tray puzzle splits it, Alt click / drag back
+ * moves a grid piece to the pouch, F swaps offhand. Tray = puzzle only;
+ * tools/materials/food drag pouch -> grid directly.
  */
 public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
     private int heldPieceId = -1;
+    /** Dragging straight from the pouch (tray is puzzle-only): slot
+     *  index + locally-built preview piece for shape/validity. */
+    private int heldPouchSlot = -1;
+    private Piece heldPreview = null;
     private int heldRotation = 0;
     private int trayPage = 0;
     // Hold-drag state: press picks the piece up, moving past a small
@@ -43,8 +48,14 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
     /** init() also fires on window resize; sync only on first open. */
     private boolean syncRequested = false;
 
+    private Piece heldPiece() {
+        return heldPouchSlot >= 0 ? heldPreview : data().byId(heldPieceId);
+    }
+    private boolean holding() { return heldPieceId >= 0 || heldPouchSlot >= 0; }
+    private void clearHeld() { heldPieceId = -1; heldPouchSlot = -1; heldPreview = null; }
+
     private void rotateHeld() {
-        Piece p = data().byId(heldPieceId);
+        Piece p = heldPiece();
         if (p == null || p.cellCount() <= 1) return; // 1-cell: nothing to rotate
         // 2-cell pieces only have two orientations: toggle directly.
         heldRotation = p.cellCount() == 2 ? (heldRotation + 1) & 1
@@ -74,7 +85,15 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
         int x = leftPos, y = topPos;
         BackpackData d = data();
         drawPanel(g, x, y, UiLayout.LEFT_W, UiLayout.PANEL_H);
-        drawPanel(g, x + UiLayout.RIGHT_X, y, UiLayout.RIGHT_W, UiLayout.PANEL_H);
+        // Right side: four separate floating panels (video), not one slab.
+        drawPanel(g, x + UiLayout.RIGHT_X, y + UiLayout.POUCH_PANEL_Y,
+                UiLayout.RIGHT_W, UiLayout.POUCH_PANEL_H);
+        drawPanel(g, x + UiLayout.RIGHT_X, y + UiLayout.BUILDING_PANEL_Y,
+                UiLayout.RIGHT_W, UiLayout.BUILDING_PANEL_H);
+        drawPanel(g, x + UiLayout.RIGHT_X, y + UiLayout.TRAY_PANEL_Y,
+                UiLayout.RIGHT_W, UiLayout.TRAY_PANEL_H);
+        drawPanel(g, x + UiLayout.RIGHT_X, y + UiLayout.TARGET_PANEL_Y,
+                UiLayout.RIGHT_W, UiLayout.TARGET_PANEL_H);
 
         // armour column
         for (int i = 0; i < 4; i++)
@@ -106,12 +125,16 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
                 x + UiLayout.OFFHAND_X + 20, y + UiLayout.OFFHAND_Y + 10,
                 UiLayout.LEFT_W - UiLayout.OFFHAND_X - 24, UiLayout.TEXT);
 
+        drawFit(g, Component.translatable("screen.puzzlebackpack.drag_hint"),
+                x + UiLayout.OFFHAND_X, y + UiLayout.OFFHAND_Y + 20,
+                UiLayout.LEFT_W - UiLayout.OFFHAND_X - 4, 0xFF6B6B6B);
+
         // title row directly above the grid: name, unlocked/54, XP bar, Lv.
         int ty = y + UiLayout.TITLE_Y;
         Component gridTitle = Component.translatable("screen.puzzlebackpack.grid_title",
                 d.unlockedCount(), Core.GRID_CELLS);
-        drawFit(g, gridTitle, x + 8, ty, 104, UiLayout.TEXT);
-        int barX = x + 116, barW = 32;
+        drawFit(g, gridTitle, x + 8, ty, 96, UiLayout.TEXT);
+        int barX = x + 108, barW = 36;
         g.fill(barX, ty + 2, barX + barW, ty + 7, 0xFF373737);
         int need = Math.max(1, d.xpForNextLevel());
         float xpFrac = Math.max(0f, Math.min(1f, (float) d.xp / need));
@@ -278,7 +301,7 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
         // building slot [B]
         drawFit(g, Component.translatable("screen.puzzlebackpack.building",
                         ClientSetup.KEY_BUILDING.getTranslatedKeyMessage().getString()),
-                rx + 8, y + UiLayout.BUILDING_Y - 12, UiLayout.RIGHT_W - 16, UiLayout.TEXT);
+                rx + 8, y + UiLayout.BUILDING_PANEL_Y + 4, UiLayout.RIGHT_W - 16, UiLayout.TEXT);
         int bx = x + UiLayout.BUILDING_X, by = y + UiLayout.BUILDING_Y;
         drawSlot(g, bx - 1, by - 1);
         if (d.buildingCount > 0) {
@@ -292,19 +315,17 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
                 bx + 22, by + 4, UiLayout.RIGHT_W - 30,
                 d.buildingMode ? 0xFF2E7D32 : UiLayout.TEXT);
 
-        // puzzle tray: title counts puzzle pieces, 3 entries per page
+        // puzzle tray: PUZZLE PIECES ONLY, title "puzzle xN" (video),
+        // 3 entries per page, page counter clear of the title.
         List<Piece> tray = d.trayPieces();
         int pages = Math.max(1, (tray.size() + UiLayout.TRAY_PER_PAGE - 1) / UiLayout.TRAY_PER_PAGE);
         trayPage = Math.max(0, Math.min(pages - 1, trayPage));
-        int trayPuzzle = 0;
-        for (Piece tp : tray) if (tp.kind == PieceKind.PUZZLE) trayPuzzle++;
-        drawFit(g, Component.translatable("screen.puzzlebackpack.tray",
-                        tray.size(), trayPuzzle),
-                rx + 8, y + UiLayout.TRAY_Y - 12, UiLayout.RIGHT_W - 32, UiLayout.TEXT);
+        drawFit(g, Component.translatable("screen.puzzlebackpack.tray", tray.size()),
+                rx + 8, y + UiLayout.TRAY_PANEL_Y + 4, 48, UiLayout.TEXT);
         String pageText = (trayPage + 1) + "/" + pages;
         drawFit(g, Component.literal(pageText),
-                rx + UiLayout.RIGHT_W - 8 - Math.min(28, font.width(pageText)),
-                y + UiLayout.TRAY_Y - 12, 28, UiLayout.TEXT);
+                rx + UiLayout.RIGHT_W - 8 - Math.min(24, font.width(pageText)),
+                y + UiLayout.TRAY_PANEL_Y + 4, 24, UiLayout.TEXT);
         for (int i = 0; i < UiLayout.TRAY_PER_PAGE; i++) {
             int idx = trayPage * UiLayout.TRAY_PER_PAGE + i;
             int ex = x + UiLayout.TRAY_X;
@@ -315,24 +336,18 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
             if (idx >= tray.size()) continue;
             Piece p = tray.get(idx);
             if (p.id == heldPieceId) continue;
-            if (p.kind == PieceKind.PUZZLE) {
-                for (int[] c : Core.rotatedCells(p.kind, p.puzzleSize, p.rotation)) {
-                    g.fill(ex + 6 + c[0] * 12, ey + 3 + c[1] * 11,
-                            ex + 6 + c[0] * 12 + 11, ey + 3 + c[1] * 11 + 10,
-                            UiLayout.pieceColor(p.kind));
-                }
-                drawFit(g, Component.translatable("screen.puzzlebackpack.puzzle_cells", p.puzzleSize),
-                        ex + 34, ey + 9, UiLayout.TRAY_ENTRY_W - 36, UiLayout.TEXT_LIGHT);
-            } else {
-                ItemStack icon = PieceItems.iconStack(p);
-                g.renderItem(icon, ex + 5, ey + 5);
-                if (p.broken()) // durability 0: icon itself goes black
-                    g.fill(ex + 5, ey + 5, ex + 21, ey + 21, 0xAA000000);
-                String name = icon.getHoverName().getString();
-                if (p.kind == PieceKind.MATERIAL && p.count > 1) name += " x" + p.count;
-                if (p.isTool()) name += " " + p.mode.letter;
-                g.drawString(font, font.plainSubstrByWidth(name, 44), ex + 24, ey + 9, UiLayout.TEXT_LIGHT, false);
-            }
+            // Cyan puzzle shape centred on the dark base, no item rows:
+            // tools/materials never enter the tray any more.
+            List<int[]> cells = Core.rotatedCells(p.kind, p.puzzleSize, p.rotation);
+            int maxCx = 0, maxCy = 0;
+            for (int[] c : cells) { maxCx = Math.max(maxCx, c[0]); maxCy = Math.max(maxCy, c[1]); }
+            int cellW = 11, cellH = 9;
+            int ox = ex + (UiLayout.TRAY_ENTRY_W - (maxCx + 1) * cellW) / 2;
+            int oy = ey + (UiLayout.TRAY_ENTRY_H - (maxCy + 1) * cellH) / 2;
+            for (int[] c : cells)
+                g.fill(ox + c[0] * cellW, oy + c[1] * cellH,
+                        ox + c[0] * cellW + cellW - 1, oy + c[1] * cellH + cellH - 1,
+                        UiLayout.pieceColor(p.kind));
         }
         Component trayHint = Component.translatable("screen.puzzlebackpack.tray_hint");
         drawFitCentered(g, trayHint, rx + UiLayout.RIGHT_W / 2,
@@ -377,17 +392,17 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
         renderBackground(g);
         super.render(g, mouseX, mouseY, partial);
         Piece hovered = pieceAtMouse(mouseX, mouseY);
-        if (hovered != null && heldPieceId < 0) {
+        if (hovered != null && !holding()) {
             g.renderComponentTooltip(font, wrapTooltip(tooltipFor(hovered)), mouseX, mouseY);
-        } else if (heldPieceId < 0 && pouchTooltip(g, mouseX, mouseY)) {
+        } else if (!holding() && pouchTooltip(g, mouseX, mouseY)) {
             // pouch / building / target hover handled inside
-        } else if (heldPieceId < 0) {
+        } else if (!holding()) {
             renderTooltip(g, mouseX, mouseY);
         }
         // While holding a piece no tooltip may cover the held shape.
-        if (heldPieceId >= 0 && data().byId(heldPieceId) == null) heldPieceId = -1;
-        if (heldPieceId >= 0) {
-            Piece p = data().byId(heldPieceId);
+        if (heldPieceId >= 0 && data().byId(heldPieceId) == null) clearHeld();
+        if (holding()) {
+            Piece p = heldPiece();
             if (p != null) {
                 // validity preview on the hovered grid cells
                 int[] cell = gridCellAt(mouseX, mouseY);
@@ -395,7 +410,8 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
                     cell = new int[]{cell[0] - heldOffsetX, cell[1] - heldOffsetY};
                     boolean ok = p.kind == PieceKind.PUZZLE
                             ? data().canPlacePuzzle(p, cell[0], cell[1], heldRotation)
-                            : data().canPlace(p, cell[0], cell[1], heldRotation);
+                            : data().canPlace(p, cell[0], cell[1], heldRotation)
+                                    || materialMergeAt(p, cell[0], cell[1]);
                     int gx0 = leftPos + UiLayout.GRID_X, gy0 = topPos + UiLayout.GRID_Y;
                     for (int[] c : Core.rotatedCells(p.kind, p.puzzleSize, heldRotation)) {
                         int gc = cell[0] + c[0], gr = cell[1] + c[1];
@@ -499,6 +515,24 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
         return lines;
     }
 
+    /** Pouch material dropped on a same-material grid piece merges. */
+    private boolean materialMergeAt(Piece p, int x, int y) {
+        if (p == null || p.kind != PieceKind.MATERIAL || heldPouchSlot < 0) return false;
+        Piece gp = gridPieceAt(x, y);
+        return gp != null && gp.kind == PieceKind.MATERIAL && gp.material == p.material
+                && gp.x == x && gp.y == y
+                && (p.tag == null ? "" : p.tag).equals(gp.tag == null ? "" : gp.tag);
+    }
+
+    private int pouchSlotAt(double mx, double my) {
+        for (int i = 0; i < Core.POUCH_SLOTS; i++) {
+            int sx = leftPos + UiLayout.POUCH_X + (i % 3) * 18;
+            int sy = topPos + UiLayout.POUCH_Y + (i / 3) * 18;
+            if (mx >= sx && mx < sx + 18 && my >= sy && my < sy + 18) return i;
+        }
+        return -1;
+    }
+
     // ---------- input ----------
     private int[] gridCellAt(double mx, double my) {
         int gx = leftPos + UiLayout.GRID_X, gy = topPos + UiLayout.GRID_Y;
@@ -537,7 +571,7 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
     @Override
     public boolean mouseClicked(double mx, double my, int button) {
         BackpackData d = data();
-        if (heldPieceId >= 0 && d.byId(heldPieceId) == null) heldPieceId = -1;
+        if (heldPieceId >= 0 && d.byId(heldPieceId) == null) clearHeld();
         boolean altOrShift = hasAltDown(); // bottom hint says Alt; Shift is crafting
         // Carrying a vanilla stack (armour/offhand/crafting): custom
         // areas must not fire actions underneath it.
@@ -551,7 +585,7 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
             return true;
         }
         // Right-click while holding a piece rotates it (same as R).
-        if (button == 1 && heldPieceId >= 0) {
+        if (button == 1 && holding()) {
             rotateHeld();
             return true;
         }
@@ -565,20 +599,36 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
                 return true;
             }
         }
-        // While holding a piece, pouch/building clicks do nothing
-        // (place it or put it back first) instead of firing actions.
-        if (heldPieceId >= 0 && button == 0 && mx >= leftPos + UiLayout.RIGHT_X
-                && my < topPos + UiLayout.TRAY_Y - 12) {
+        // pouch: convertible items drag straight into the grid;
+        // Shift sends one to the crafting grid; blocks/armour/bucket
+        // keep their click actions. Holding a grid piece and clicking
+        // the pouch puts it back into the pouch.
+        int pouchIdx = pouchSlotAt(mx, my);
+        if (button == 0 && pouchIdx >= 0) {
+            if (heldPouchSlot >= 0) { clearHeld(); return true; }
+            if (heldPieceId >= 0) { returnHeld(); return true; }
+            PouchSlot slot = d.pouch[pouchIdx];
+            Piece preview = slot.empty() || hasShiftDown() ? null
+                    : PieceItems.toPiece(slot.itemId, -1);
+            if (preview != null && preview.kind != PieceKind.PUZZLE) {
+                preview.tag = slot.tag == null ? "" : slot.tag;
+                if (preview.kind == PieceKind.MATERIAL) preview.count = slot.count;
+                if (slot.durability >= 0 && preview.isTool())
+                    preview.durability = Math.min(preview.maxDurability, slot.durability);
+                heldPouchSlot = pouchIdx;
+                heldPreview = preview;
+                heldRotation = 0; heldOffsetX = 0; heldOffsetY = 0;
+                dragStartX = mx; dragStartY = my; dragging = false;
+            } else {
+                ModNetwork.sendAction(new ActionPacket(Action.POUCH_CLICK,
+                        pouchIdx, hasShiftDown() ? 1 : 0, 0, 0));
+            }
             return true;
         }
-        // pouch
-        for (int i = 0; i < Core.POUCH_SLOTS; i++) {
-            int sx = leftPos + UiLayout.POUCH_X + (i % 3) * 18;
-            int sy = topPos + UiLayout.POUCH_Y + (i / 3) * 18;
-            if (button == 0 && mx >= sx && mx < sx + 18 && my >= sy && my < sy + 18) {
-                ModNetwork.sendAction(new ActionPacket(Action.POUCH_CLICK, i, hasShiftDown() ? 1 : 0, 0, 0));
-                return true;
-            }
+        // While holding, building clicks do nothing.
+        if (holding() && button == 0 && mx >= leftPos + UiLayout.RIGHT_X
+                && my < topPos + UiLayout.TRAY_PANEL_Y) {
+            return true;
         }
         // building slot
         int bx = leftPos + UiLayout.BUILDING_X, by = topPos + UiLayout.BUILDING_Y;
@@ -596,7 +646,7 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
                     notice("screen.puzzlebackpack.hint_split_single");
             } else if (button == 1 && trayPiece.isTool()) {
                 ModNetwork.sendAction(new ActionPacket(Action.CYCLE_MODE, trayPiece.id, 0, 0, 0));
-            } else if (altOrShift && button == 0 && heldPieceId < 0) {
+            } else if (altOrShift && button == 0 && !holding()) {
                 // Puzzle pieces only recycle on a full 54/54 board;
                 // intercept here instead of a silent server rejection.
                 if (trayPiece.kind == PieceKind.PUZZLE
@@ -604,50 +654,59 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
                     notice("screen.puzzlebackpack.hint_alt_puzzle");
                 else
                     ModNetwork.sendAction(new ActionPacket(Action.PIECE_TO_POUCH, trayPiece.id, 0, 0, 0));
-            } else if (heldPieceId < 0 && button == 0) {
+            } else if (!holding() && button == 0) {
                 heldPieceId = trayPiece.id;
                 heldRotation = trayPiece.rotation;
                 heldOffsetX = 0; heldOffsetY = 0;
                 dragStartX = mx; dragStartY = my; dragging = false;
             } else {
-                returnHeldToTray();
+                returnHeld();
             }
             return true;
         }
         // clicking empty tray area puts the held piece back
-        if (heldPieceId >= 0 && mx >= leftPos + UiLayout.RIGHT_X
-                && my >= topPos + UiLayout.TRAY_Y - 12 && my < topPos + UiLayout.TRAY_HINT_Y) {
-            returnHeldToTray();
+        if (holding() && mx >= leftPos + UiLayout.RIGHT_X
+                && my >= topPos + UiLayout.TRAY_PANEL_Y && my < topPos + UiLayout.TRAY_HINT_Y + 8) {
+            returnHeld();
             return true;
         }
         // grid
         int[] cell = gridCellAt(mx, my);
         if (cell != null) {
-            if (heldPieceId >= 0 && button == 0) {
-                Piece p = d.byId(heldPieceId);
+            if (holding() && button == 0) {
+                Piece p = heldPiece();
+                if (heldPouchSlot >= 0 && p != null) {
+                    int tx = cell[0] - heldOffsetX, ty = cell[1] - heldOffsetY;
+                    if (d.canPlace(p, tx, ty, heldRotation) || materialMergeAt(p, tx, ty)) {
+                        ModNetwork.sendAction(new ActionPacket(Action.POUCH_TO_GRID,
+                                heldPouchSlot, tx, ty, heldRotation));
+                        clearHeld();
+                    }
+                    return true;
+                }
                 int tx = cell[0] - heldOffsetX, ty = cell[1] - heldOffsetY;
                 if (p != null && p.kind == PieceKind.PUZZLE) {
                     // drag onto locked cells to unlock them
                     if (d.canPlacePuzzle(p, tx, ty, heldRotation)) {
                         ModNetwork.sendAction(new ActionPacket(Action.PLACE_PUZZLE,
                                 heldPieceId, tx, ty, heldRotation));
-                        heldPieceId = -1;
+                        clearHeld();
                     }
                 } else if (p != null && d.canPlace(p, tx, ty, heldRotation)) {
                     ModNetwork.sendAction(new ActionPacket(Action.MOVE_PIECE,
                             heldPieceId, tx, ty, heldRotation));
-                    heldPieceId = -1;
+                    clearHeld();
                 } else if (p != null) {
                     // Occupied: try swapping with the piece under the cursor.
                     Piece other = gridPieceAt(cell[0], cell[1]);
                     if (other != null && other.id != heldPieceId && !p.inGrid) {
                         // Tray pieces cannot swap (core swaps grid pieces
                         // only); keep holding instead of silently dropping.
-                        notice("screen.puzzlebackpack.hint_swap_tray");
+                        notice("screen.puzzlebackpack.hint_swap_pouch");
                     } else if (other != null && other.id != heldPieceId) {
                         ModNetwork.sendAction(new ActionPacket(Action.SWAP_PIECES,
                                 heldPieceId, heldRotation, other.id, 0));
-                        heldPieceId = -1;
+                        clearHeld();
                     }
                 }
                 return true;
@@ -662,7 +721,7 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
                             ? "screen.puzzlebackpack.hint_split_single"
                             : "screen.puzzlebackpack.hint_alt_puzzle");
                 } else if (altOrShift && button == 0) {
-                    ModNetwork.sendAction(new ActionPacket(Action.PIECE_TO_TRAY, p.id, 0, 0, 0));
+                    ModNetwork.sendAction(new ActionPacket(Action.PIECE_TO_POUCH, p.id, 0, 0, 0));
                 } else if (button == 0) {
                     heldPieceId = p.id;
                     heldRotation = p.rotation;
@@ -678,7 +737,7 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
 
     @Override
     public boolean mouseDragged(double mx, double my, int button, double dx, double dy) {
-        if (button == 0 && heldPieceId >= 0
+        if (button == 0 && holding()
                 && Math.hypot(mx - dragStartX, my - dragStartY) > 4) {
             dragging = true;
             return true;
@@ -688,10 +747,10 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
 
     @Override
     public boolean mouseReleased(double mx, double my, int button) {
-        if (button == 0 && dragging && heldPieceId >= 0) {
+        if (button == 0 && dragging && holding()) {
             dragging = false;
             BackpackData d = data();
-            Piece p = d.byId(heldPieceId);
+            Piece p = heldPiece();
             int[] cell = gridCellAt(mx, my);
             if (p != null && cell != null) {
                 int tx = cell[0] - heldOffsetX, ty = cell[1] - heldOffsetY;
@@ -699,23 +758,25 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
                         && d.canPlacePuzzle(p, tx, ty, heldRotation)) {
                     ModNetwork.sendAction(new ActionPacket(Action.PLACE_PUZZLE,
                             heldPieceId, tx, ty, heldRotation));
-                    heldPieceId = -1;
+                    clearHeld();
                     return true;
                 }
                 if (p.kind != PieceKind.PUZZLE
                         && d.canPlace(p, tx, ty, heldRotation)) {
                     ModNetwork.sendAction(new ActionPacket(Action.MOVE_PIECE,
                             heldPieceId, tx, ty, heldRotation));
-                    heldPieceId = -1;
+                    clearHeld();
                     return true;
                 }
             }
-            // Released over the tray: put it back. Anywhere else the
-            // piece stays held so a missed drop never loses it.
-            if (mx >= leftPos + UiLayout.RIGHT_X
-                    && my >= topPos + UiLayout.TRAY_Y - 12
-                    && my < topPos + UiLayout.TRAY_HINT_Y) {
-                returnHeldToTray();
+            // Released over the pouch: grid piece goes back into the
+            // pouch, pouch drag cancels. Over the tray: puzzle unholds.
+            // Anywhere else it stays held so a missed drop never loses it.
+            if (pouchSlotAt(mx, my) >= 0
+                    || (mx >= leftPos + UiLayout.RIGHT_X
+                            && my >= topPos + UiLayout.TRAY_PANEL_Y
+                            && my < topPos + UiLayout.TRAY_HINT_Y + 8)) {
+                returnHeld();
             }
             return true;
         }
@@ -723,18 +784,20 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
         return super.mouseReleased(mx, my, button);
     }
 
-    private void returnHeldToTray() {
+    /** Put the held thing back: grid piece -> pouch (tray is
+     *  puzzle-only), tray puzzle / pouch drag just unholds. */
+    private void returnHeld() {
         Piece p = data().byId(heldPieceId);
         if (p != null && p.kind != PieceKind.PUZZLE && p.inGrid)
-            ModNetwork.sendAction(new ActionPacket(Action.PIECE_TO_TRAY, heldPieceId, 0, 0, 0));
-        heldPieceId = -1;
+            ModNetwork.sendAction(new ActionPacket(Action.PIECE_TO_POUCH, heldPieceId, 0, 0, 0));
+        clearHeld();
     }
 
     @Override
     public boolean mouseScrolled(double mx, double my, double delta) {
         if (delta == 0) return super.mouseScrolled(mx, my, delta);
         int tx = leftPos + UiLayout.RIGHT_X, ty = topPos + UiLayout.TRAY_Y;
-        if (mx >= tx && mx < tx + UiLayout.RIGHT_W && my >= ty - 12 && my < ty + UiLayout.TRAY_PER_PAGE * UiLayout.TRAY_STEP) {
+        if (mx >= tx && mx < tx + UiLayout.RIGHT_W && my >= topPos + UiLayout.TRAY_PANEL_Y && my < topPos + UiLayout.TRAY_HINT_Y + 8) {
             List<Piece> tray = data().trayPieces();
             int pages = Math.max(1, (tray.size() + UiLayout.TRAY_PER_PAGE - 1) / UiLayout.TRAY_PER_PAGE);
             trayPage = Math.max(0, Math.min(pages - 1, trayPage + (delta < 0 ? 1 : -1)));
@@ -746,7 +809,7 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
     @Override
     public boolean keyPressed(int key, int scan, int mods) {
         // Respect the player's own key bindings instead of hardcoding.
-        if (ClientSetup.KEY_ROTATE.matches(key, scan) && heldPieceId >= 0) {
+        if (ClientSetup.KEY_ROTATE.matches(key, scan) && holding()) {
             rotateHeld();
             return true;
         }

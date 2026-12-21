@@ -29,8 +29,12 @@ class CoreTest {
         assertTrue(d.gridPieces().stream().anyMatch(p -> p.kind == PieceKind.SWORD));
         assertTrue(d.gridPieces().stream().anyMatch(p -> p.kind == PieceKind.AXE));
         assertTrue(d.gridPieces().stream().anyMatch(p -> p.kind == PieceKind.PICKAXE));
-        // shovel starts in the tray, starter tools in grid occupy <= 12
-        assertTrue(d.trayPieces().stream().anyMatch(p -> p.kind == PieceKind.SHOVEL));
+        // tray is puzzle-only and starts empty; shovel waits in the pouch
+        assertTrue(d.trayPieces().isEmpty(), "tray puzzle-only, starts x0");
+        assertTrue(java.util.Arrays.stream(d.pouch)
+                .anyMatch(s2 -> s2.itemId.equals("minecraft:wooden_shovel")));
+        assertTrue(java.util.Arrays.stream(d.pouch)
+                .anyMatch(s2 -> s2.itemId.equals("minecraft:coal")));
         int toolCells = d.gridPieces().stream().filter(Piece::isTool)
                 .mapToInt(Piece::cellCount).sum();
         assertTrue(toolCells <= 12, "toolCells=" + toolCells);
@@ -88,7 +92,7 @@ class CoreTest {
 
     @Test void piecesCannotSitOnLockedCells() {
         BackpackData d = BackpackData.createStarter(1);
-        Piece shovel = d.trayPieces().stream().filter(p -> p.kind == PieceKind.SHOVEL).findFirst().orElseThrow();
+        Piece shovel = new Piece(999, PieceKind.SHOVEL); // dragged from pouch
         assertFalse(d.canPlace(shovel, 0, 0, 0), "top-left is locked");
         assertFalse(d.movePiece(shovel.id, 7, 4, 0), "bottom-right is locked");
         // the 3 free starter cells form the shovel shape (rotation 2 at 5,2)
@@ -179,7 +183,7 @@ class CoreTest {
         assertEquals(3, shovel.cellCount(), "small T = 3 cells");
         assertEquals(ToolTier.WOOD.shovelCd, ToolTier.WOOD.baseCooldown(PieceKind.SHOVEL));
         BackpackData d = BackpackData.createStarter(1);
-        Piece s = d.trayPieces().stream().filter(p -> p.kind == PieceKind.SHOVEL).findFirst().orElseThrow();
+        Piece s = new Piece(999, PieceKind.SHOVEL); d.pieces.add(s);
         assertEquals(ToolMode.AUTO, s.mode);
         assertTrue(d.cycleToolMode(s.id)); assertEquals(ToolMode.MANUAL, s.mode);
         assertTrue(d.cycleToolMode(s.id)); assertEquals(ToolMode.DISABLED, s.mode);
@@ -193,13 +197,30 @@ class CoreTest {
 
     @Test void materialStacksInOneCellWithCount() {
         BackpackData d = BackpackData.createStarter(1);
-        Piece coal = d.addMaterialCount(Material.COAL, "minecraft:coal", 45);
-        assertEquals(46, coal.count, "starter coal 1 + 45 merges to x46");
+        // No grid material yet: stays in the pouch, never the tray.
+        assertNull(d.addMaterialCount(Material.COAL, "minecraft:coal", 45));
+        Piece coal = new Piece(998, PieceKind.MATERIAL);
+        coal.material = Material.COAL; coal.itemId = "minecraft:coal";
+        coal.inGrid = true; coal.x = 6; coal.y = 2; coal.count = 1;
+        d.pieces.add(coal);
+        assertSame(coal, d.addMaterialCount(Material.COAL, "minecraft:coal", 45));
+        assertEquals(46, coal.count, "grid coal 1 + 45 merges to x46");
         long coalPieces = d.pieces.stream()
                 .filter(p -> p.kind == PieceKind.MATERIAL && p.material == Material.COAL).count();
         assertEquals(1, coalPieces, "one cell only");
-        Piece iron = d.addMaterialCount(Material.IRON, "minecraft:iron_ingot", 3);
-        assertEquals(4, iron.count);
+        assertNull(d.addMaterialCount(Material.IRON, "minecraft:iron_ingot", 3),
+                "iron not in grid: pouch drag creates the piece");
+    }
+
+    @Test void trayHoldsPuzzlePiecesOnly() {
+        BackpackData d = BackpackData.createStarter(1);
+        Piece legacy = new Piece(997, PieceKind.GEAR); // old-save tray gear
+        d.pieces.add(legacy);
+        assertTrue(d.trayPieces().stream().allMatch(p -> p.kind == PieceKind.PUZZLE));
+        assertEquals(java.util.List.of(legacy), d.strandedPieces(),
+                "server migrates stranded pieces to the pouch");
+        assertFalse(d.pieceToTray(d.gridPieces().get(0).id),
+                "pieces no longer park in the tray");
     }
 
     @Test void hourglassRefreshesNeighboursEvery10Seconds() {
@@ -220,7 +241,9 @@ class CoreTest {
         // hourglass card delivers the piece
         BackpackData e = BackpackData.createStarter(5);
         assertTrue(pick(e, UpgradeCard.HOURGLASS));
-        assertTrue(e.trayPieces().stream().anyMatch(p -> p.kind == PieceKind.HOURGLASS));
+        assertTrue(java.util.Arrays.stream(e.pouch)
+                .anyMatch(s2 -> s2.itemId.equals("puzzlebackpack:hourglass")),
+                "hourglass reward goes to the pouch, not the tray");
     }
 
     @Test void gearMakesNeighbouringToolsCutEachOther() {
@@ -359,9 +382,13 @@ class CoreTest {
         assertEquals(sword.maxDurability, sword.durability);
         int tray = d.trayPieces().size();
         assertTrue(pickCard.test(UpgradeCard.GEAR));
-        assertEquals(tray + 1, d.trayPieces().size());
+        assertEquals(tray, d.trayPieces().size(), "gear reward not in tray");
+        assertTrue(java.util.Arrays.stream(d.pouch)
+                .anyMatch(s2 -> s2.itemId.equals("puzzlebackpack:gear")));
         assertTrue(pickCard.test(UpgradeCard.MIRROR));
-        assertEquals(tray + 2, d.trayPieces().size());
+        assertEquals(tray, d.trayPieces().size(), "mirror reward not in tray");
+        assertTrue(java.util.Arrays.stream(d.pouch)
+                .anyMatch(s2 -> s2.itemId.equals("puzzlebackpack:mirror_shard")));
     }
 
     @Test void buildingSlotCapAndTake() {
@@ -502,7 +529,7 @@ class CoreTest {
         assertEquals(0, d.pouchAdd("minecraft:iron_sword", 1, 64, 10));
         assertEquals(0, d.pouchAdd("minecraft:iron_sword", 1, 64, 20));
         int slots = 0;
-        for (PouchSlot s : d.pouch) if (!s.empty()) slots++;
+        for (PouchSlot s : d.pouch) if (s.itemId.equals("minecraft:iron_sword")) slots++;
         assertEquals(2, slots, "different remaining durability stays separate");
     }
 
@@ -633,8 +660,9 @@ class CoreTest {
         right.cooldown = 100;
         d.onToolTriggered(left);
         assertEquals(60, right.cooldown, "gear cuts the other tool by 2s");
-        // shovel in tray, no free puzzle pieces
-        assertTrue(d.trayPieces().stream().anyMatch(p -> p.kind == PieceKind.SHOVEL));
+        // shovel in pouch, tray puzzle-only with no free puzzle pieces
+        assertTrue(java.util.Arrays.stream(d.pouch)
+                .anyMatch(s2 -> s2.itemId.equals("minecraft:wooden_shovel")));
         assertTrue(d.trayPuzzlePieces().isEmpty(), "tray puzzle x0");
     }
 
@@ -663,18 +691,21 @@ class CoreTest {
     }
 
     @Test void materialMergeRequiresEqualTag() {
-        BackpackData d = BackpackData.createStarter(1); // untagged coal x1 in tray
+        BackpackData d = BackpackData.createStarter(1);
         String tagA = "{display:{Name:'a'}}", tagB = "{display:{Name:'b'}}";
-        Piece a = d.addMaterialCount(Material.COAL, "minecraft:coal", 5, tagA);
-        assertEquals(5, a.count, "tagged coal does not merge into untagged starter coal");
-        assertEquals(tagA, a.tag);
-        Piece a2 = d.addMaterialCount(Material.COAL, "minecraft:coal", 3, tagA);
-        assertSame(a, a2); assertEquals(8, a.count, "equal tags merge");
-        Piece b = d.addMaterialCount(Material.COAL, "minecraft:coal", 2, tagB);
-        assertNotSame(a, b); assertEquals(2, b.count, "different tag stays separate");
-        Piece plain = d.addMaterialCount(Material.COAL, "minecraft:charcoal", 4);
-        assertEquals(5, plain.count, "untagged still merges with starter coal");
-        assertEquals("", plain.tag);
+        // Grid coal pieces (dragged in from the pouch) with distinct tags.
+        Piece a = new Piece(990, PieceKind.MATERIAL);
+        a.material = Material.COAL; a.inGrid = true; a.x = 6; a.y = 2;
+        a.count = 5; a.tag = tagA; d.pieces.add(a);
+        Piece plain = new Piece(991, PieceKind.MATERIAL);
+        plain.material = Material.COAL; plain.inGrid = true; plain.x = 5; plain.y = 3;
+        plain.count = 1; d.pieces.add(plain);
+        assertSame(a, d.addMaterialCount(Material.COAL, "minecraft:coal", 3, tagA));
+        assertEquals(8, a.count, "equal tags merge");
+        assertNull(d.addMaterialCount(Material.COAL, "minecraft:coal", 2, tagB),
+                "different tag does not merge, stays in pouch");
+        assertSame(plain, d.addMaterialCount(Material.COAL, "minecraft:charcoal", 4));
+        assertEquals(5, plain.count, "untagged merges with untagged grid coal");
     }
 
     @Test void xpCappedAtMaxLevel() {
@@ -739,6 +770,9 @@ class CoreTest {
 
     @Test void materialCreateCountClamped() {
         BackpackData d = new BackpackData();
+        Piece coal = new Piece(1, PieceKind.MATERIAL);
+        coal.material = Material.COAL; coal.inGrid = true; coal.count = 1;
+        d.pieces.add(coal);
         assertEquals(999999, d.addMaterialCount(Material.COAL, "minecraft:coal", 2000000).count);
     }
 
@@ -1000,8 +1034,8 @@ class CoreTest {
         int sx = sword.x, sy = sword.y, gx = gear.x, gy = gear.y;
         assertFalse(d.swapPieces(sword.id, 0, sword.id)); // same piece
         assertFalse(d.swapPieces(sword.id, 0, 99999)); // missing target
-        Piece tray = d.trayPieces().get(0);
-        assertFalse(d.swapPieces(tray.id, 0, gear.id)); // tray piece cannot swap in
+        Piece tray = new Piece(901, PieceKind.SHOVEL); d.pieces.add(tray);
+        assertFalse(d.swapPieces(tray.id, 0, gear.id)); // non-grid piece cannot swap in
         assertEquals(sx, sword.x); assertEquals(sy, sword.y);
         assertEquals(gx, gear.x); assertEquals(gy, gear.y);
         assertTrue(sword.inGrid && gear.inGrid);

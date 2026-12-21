@@ -34,6 +34,24 @@ class UiLayoutTest {
         assertEquals(UiLayout.GRID_X, UiLayout.LEFT_W - (UiLayout.GRID_X + gw));
     }
 
+    @Test void rightSideIsFourSeparatePanels() {
+        int[][] panels = {
+            {UiLayout.POUCH_PANEL_Y, UiLayout.POUCH_PANEL_H},
+            {UiLayout.BUILDING_PANEL_Y, UiLayout.BUILDING_PANEL_H},
+            {UiLayout.TRAY_PANEL_Y, UiLayout.TRAY_PANEL_H},
+            {UiLayout.TARGET_PANEL_Y, UiLayout.TARGET_PANEL_H}};
+        for (int i = 1; i < panels.length; i++)
+            assertTrue(panels[i][0] > panels[i-1][0] + panels[i-1][1],
+                    "gap between right panels " + i);
+        assertEquals(UiLayout.PANEL_H,
+                panels[3][0] + panels[3][1]);
+        // tray entries + hint fit inside the tray panel
+        assertTrue(UiLayout.TRAY_Y + 3 * UiLayout.TRAY_STEP <=
+                UiLayout.TRAY_PANEL_Y + UiLayout.TRAY_PANEL_H);
+        assertTrue(UiLayout.TRAY_HINT_Y + 9 <=
+                UiLayout.TRAY_PANEL_Y + UiLayout.TRAY_PANEL_H);
+    }
+
     @Test void rightPanelSectionsStackWithoutOverlap() {
         int[] pouch = rect(UiLayout.POUCH_X - 1, UiLayout.POUCH_Y - 1, 54, 36);
         int[] building = rect(UiLayout.BUILDING_X - 1, UiLayout.BUILDING_Y - 1, 18, 18);

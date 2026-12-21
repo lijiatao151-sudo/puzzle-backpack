@@ -427,11 +427,14 @@ public final class Core {
                   .append(':').append(p.tag == null ? 0 : p.tag.hashCode()).append(';');
             return sb.toString();
         }
-        public List<Piece> trayPieces() {
-            // Puzzle pieces first so expansion blocks never hide behind
-            // tools/materials on later tray pages.
+        /** Tray holds puzzle pieces ONLY (user feedback 0.8.0): tools,
+         *  materials, food, gear/mirror/hourglass live in the pouch and
+         *  are dragged from the pouch straight into the grid. */
+        public List<Piece> trayPieces() { return trayPuzzlePieces(); }
+        /** Non-grid non-puzzle pieces (legacy saves / card overflow):
+         *  the server migrates these into the pouch, never the tray. */
+        public List<Piece> strandedPieces() {
             List<Piece> out = new ArrayList<>();
-            for (Piece p : pieces) if (!p.inGrid && p.kind == PieceKind.PUZZLE) out.add(p);
             for (Piece p : pieces) if (!p.inGrid && p.kind != PieceKind.PUZZLE) out.add(p);
             return out;
         }
@@ -474,8 +477,8 @@ public final class Core {
         /**
          * Starter layout in the centred 5x3 unlocked block (x 2..6, y 1..3),
          * occupying 12 of 15 cells so the player can rearrange. The wooden
-         * shovel starts in the tray (grid tools alone would fill the board);
-         * materials are in the tray too; the puzzle tray starts empty (video).
+         * shovel and starter materials start in the pouch (tray holds
+         * puzzle pieces only); the puzzle tray starts empty (video).
          * <pre>
          *   y=1: sword gear  pick  pick  pick
          *   y=2: sword axe   bread pick  .
@@ -484,7 +487,7 @@ public final class Core {
          * The gear is sandwiched left/right between sword and pickaxe, so
          * either tool triggering cuts the other's cooldown from the start.
          * The 3 free cells (6,2)(5,3)(6,3) form the shovel's L-tromino
-         * (rotation 1 at (5,2)), so the tray shovel drops straight in.
+         * (rotation 1 at (5,2)), so the pouch shovel drags straight in.
          */
         public static BackpackData createStarter(long seed) {
             BackpackData d = new BackpackData();
@@ -500,13 +503,11 @@ public final class Core {
             bread.itemId = "minecraft:bread";
             Piece bread2 = d.add(PieceKind.FOOD, true, 4, 3, 0);
             bread2.itemId = "minecraft:bread";
-            // tray first entry: shovel, then materials + a 2-cell puzzle piece
-            Piece shovel = d.add(PieceKind.SHOVEL, false, -1, -1, 0);
-            shovel.itemId = "minecraft:wooden_shovel";
-            Piece coal = d.add(PieceKind.MATERIAL, false, -1, -1, 0);
-            coal.material = Material.COAL; coal.itemId = "minecraft:coal";
-            Piece iron = d.add(PieceKind.MATERIAL, false, -1, -1, 0);
-            iron.material = Material.IRON; iron.itemId = "minecraft:iron_ingot";
+            // Shovel + starter materials wait in the POUCH (tray is
+            // puzzle-only); drag them from the pouch into the grid.
+            d.pouchAdd("minecraft:wooden_shovel", 1, 1, ToolTier.WOOD.durability);
+            d.pouchAdd("minecraft:coal", 1, 64);
+            d.pouchAdd("minecraft:iron_ingot", 1, 64);
             // No free puzzle piece: video tray starts at x0, expansion
             // cells only come from upgrade cards (user hard requirement).
             return d;
@@ -568,12 +569,9 @@ public final class Core {
             return ok;
         }
 
-        public boolean pieceToTray(int id) {
-            Piece p = byId(id);
-            if (p == null || p.kind == PieceKind.PUZZLE) return false;
-            p.inGrid = false; p.x = -1; p.y = -1;
-            return true;
-        }
+        /** Legacy: pieces no longer park in the tray (puzzle-only).
+         *  Kept so old callers fail safe; server routes to the pouch. */
+        public boolean pieceToTray(int id) { return false; }
 
         /** A tray puzzle piece may only land on locked cells. */
         public boolean canPlacePuzzle(Piece piece, int x, int y, int rotation) {
@@ -641,17 +639,16 @@ public final class Core {
             if (count <= 0 || material == null || material == Material.NONE) return null;
             String wantTag = tag == null ? "" : tag;
             for (Piece p : pieces) {
-                if (p.kind == PieceKind.MATERIAL && p.material == material
+                if (p.inGrid && p.kind == PieceKind.MATERIAL && p.material == material
                         && wantTag.equals(p.tag == null ? "" : p.tag)) {
                     // Coal and charcoal are one material gain; merge them.
                     p.count = (int) Math.min(999999L, (long) p.count + count);
                     return p;
                 }
             }
-            Piece p = add(PieceKind.MATERIAL, false, -1, -1, 0);
-            p.material = material; p.itemId = itemId == null ? "" : itemId; p.count = Math.max(1, Math.min(999999, count));
-            p.tag = wantTag;
-            return p;
+            // No grid piece to merge into: material stays in the pouch
+            // until dragged into the grid (tray is puzzle-only).
+            return null;
         }
 
         // ---------- XP: only absorbed XP orbs, 1:1, rising thresholds ----------
@@ -777,9 +774,24 @@ public final class Core {
                 case VITALITY -> { if (!vitalityAtCap()) vitality++; }
                 case LOOP_SPEED -> speedBonusPercent += 5;   // 熟能生巧 +5%, stacks
                 case LOOP_SPEED_8 -> speedBonusPercent += 8; // rarer +8% version
-                case MIRROR -> add(PieceKind.MIRROR, false, -1, -1, 0).itemId = "puzzlebackpack:mirror_shard";
-                case GEAR -> add(PieceKind.GEAR, false, -1, -1, 0).itemId = "puzzlebackpack:gear";
-                case HOURGLASS -> add(PieceKind.HOURGLASS, false, -1, -1, 0).itemId = "puzzlebackpack:hourglass";
+                case MIRROR -> {
+                    // Reward item goes to the pouch, drag it into the
+                    // grid; overflow piece is migrated/dropped server-side.
+                    if (pouchAdd("puzzlebackpack:mirror_shard", 1, 64) > 0)
+                        add(PieceKind.MIRROR, false, -1, -1, 0).itemId = "puzzlebackpack:mirror_shard";
+                }
+                case GEAR -> {
+                    // Reward item goes to the pouch, drag it into the
+                    // grid; overflow piece is migrated/dropped server-side.
+                    if (pouchAdd("puzzlebackpack:gear", 1, 64) > 0)
+                        add(PieceKind.GEAR, false, -1, -1, 0).itemId = "puzzlebackpack:gear";
+                }
+                case HOURGLASS -> {
+                    // Reward item goes to the pouch, drag it into the
+                    // grid; overflow piece is migrated/dropped server-side.
+                    if (pouchAdd("puzzlebackpack:hourglass", 1, 64) > 0)
+                        add(PieceKind.HOURGLASS, false, -1, -1, 0).itemId = "puzzlebackpack:hourglass";
+                }
                 // Clamp like FRUGAL/VITALITY: a stale issued offer at
                 // 5 stacks must not push past the card's stated cap.
                 case KILLING -> killingStacks = Math.min(5, killingStacks + 1);
