@@ -487,4 +487,75 @@ class CoreTest {
             assertTrue(d.choicesSinceExpansion <= 2);
         }
     }
+
+    @Test void cooldownFloorAndMaterialCap() {
+        BackpackData d = BackpackData.createStarter(1);
+        Piece sword = d.gridPieces().stream().filter(p -> p.kind == PieceKind.SWORD)
+                .findFirst().orElseThrow();
+        d.speedBonusPercent = 100000;
+        assertEquals(4, d.effectiveCooldown(sword), "cooldown never below 4 ticks");
+        assertTrue(d.cooldownReductionPercent(sword) <= 80);
+    }
+
+    @Test void pouchDoesNotMergeDifferentDurability() {
+        BackpackData d = BackpackData.createStarter(1);
+        assertEquals(0, d.pouchAdd("minecraft:iron_sword", 1, 64, 10));
+        assertEquals(0, d.pouchAdd("minecraft:iron_sword", 1, 64, 20));
+        int slots = 0;
+        for (PouchSlot s : d.pouch) if (!s.empty()) slots++;
+        assertEquals(2, slots, "different remaining durability stays separate");
+    }
+
+    @Test void offerPoolAlwaysHasThreeChoices() {
+        BackpackData d = BackpackData.createStarter(1);
+        d.unlockFirstCells(54);
+        d.vitality = 20;
+        d.frugalPercent = 80;
+        d.killingStacks = 5;
+        d.level = 99;
+        for (int i = 0; i < 100; i++) {
+            d.offerCount = i;
+            assertEquals(3, d.upgradeChoices().size());
+            assertEquals(3, new java.util.HashSet<>(d.upgradeChoices()).size(),
+                    "no duplicate cards in one offer");
+        }
+    }
+
+    @Test void hourglassInTrayDoesNothing() {
+        BackpackData d = BackpackData.createStarter(1);
+        Piece glass = new Piece(99, PieceKind.HOURGLASS);
+        glass.inGrid = false;
+        d.pieces.add(glass);
+        Piece sword = d.gridPieces().stream().filter(p -> p.kind == PieceKind.SWORD)
+                .findFirst().orElseThrow();
+        sword.cooldown = 50;
+        d.tickCounter = 199;
+        d.tickCooldowns();
+        assertEquals(49, sword.cooldown, "tray hourglass must not refresh");
+    }
+
+    @Test void gearCutAppliesOncePerTrigger() {
+        BackpackData d = new BackpackData();
+        d.initialized = true;
+        d.unlockFirstCells(54);
+        Piece s = new Piece(1, PieceKind.SWORD); s.inGrid = true; s.x = 3; s.y = 2;
+        Piece g1 = new Piece(2, PieceKind.GEAR); g1.inGrid = true; g1.x = 2; g1.y = 2;
+        Piece g2 = new Piece(3, PieceKind.GEAR); g2.inGrid = true; g2.x = 4; g2.y = 2;
+        Piece a = new Piece(4, PieceKind.AXE); a.inGrid = true; a.x = 2; a.y = 1;
+        a.cooldown = 100;
+        d.pieces.addAll(List.of(s, g1, g2, a));
+        d.onToolTriggered(s);
+        assertEquals(60, a.cooldown, "one 2s cut per trigger, not per gear");
+    }
+
+    @Test void xpThresholdsExact() {
+        BackpackData d = BackpackData.createStarter(1);
+        for (int lvl = 1; lvl <= 10; lvl++) {
+            assertEquals(20 + 10 * (lvl - 1), d.xpForNextLevel());
+            assertEquals(1, d.addExperienceFromOrb(d.xpForNextLevel()));
+        }
+        assertEquals(11, d.level);
+        assertEquals(10, d.pendingUpgrades);
+        assertEquals(0, d.xp);
+    }
 }

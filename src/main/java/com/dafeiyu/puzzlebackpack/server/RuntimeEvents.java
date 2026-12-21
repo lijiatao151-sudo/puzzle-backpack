@@ -317,11 +317,12 @@ public class RuntimeEvents {
         long time = sp.level().getGameTime();
         boolean dirty = false;
 
+        java.util.List<Piece> grid = d.gridPieces();
         // Auto sword (video: sword fights by itself, AUTO mode only)
         if (time % 2 == 0) {
             LivingEntity target = null;
             boolean searched = false;
-            for (Piece sword : d.gridPieces()) {
+            for (Piece sword : grid) {
                 if (sword.kind != PieceKind.SWORD || sword.broken() || sword.cooldown > 0
                         || sword.mode != ToolMode.AUTO) continue;
                 if (!searched) { target = findTarget(sp, d); searched = true; }
@@ -335,7 +336,7 @@ public class RuntimeEvents {
         // Auto-eat food placed in the grid only (pouch food is never eaten,
         // and no pickiness: any edible, spider eye included, effects apply)
         if (time % 20 == 0 && sp.getFoodData().getFoodLevel() <= 14) {
-            for (Piece p : new ArrayList<>(d.gridPieces())) {
+            for (Piece p : new ArrayList<>(grid)) {
                 // Chorus fruit teleports when eaten by hand; auto-eating
                 // it without the teleport would silently eat the effect.
                 if (p.kind == PieceKind.FOOD
