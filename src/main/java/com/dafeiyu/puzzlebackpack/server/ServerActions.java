@@ -68,7 +68,9 @@ public final class ServerActions {
         BackpackData d = PlayerData.get(player);
         int remainder = d.pouchAdd(PieceItems.idOf(stack), stack.getCount(),
                 stack.getMaxStackSize(), remainingDurability(stack), PieceItems.tagOf(stack));
-        if (remainder > 0 && !player.isCreative()) {
+        // Overflow always drops at the feet, creative included: callers
+        // clear the source slot, so suppressing the drop deletes items.
+        if (remainder > 0) {
             ItemStack drop = stack.copy();
             drop.setCount(remainder);
             player.drop(drop, false);
@@ -112,12 +114,17 @@ public final class ServerActions {
      *  so a flood cannot force a full-NBT sync per packet. */
     private static final java.util.Map<UUID, Integer> PENDING_CORRECTION =
             new java.util.concurrent.ConcurrentHashMap<>();
+    /** Last refusal sync (creative/spectator/dead edits): throttled like
+     *  REQUEST_SYNC so packet floods cannot force full-NBT syncs. */
+    private static final java.util.Map<UUID, Long> LAST_REFUSAL_SYNC =
+            new java.util.concurrent.ConcurrentHashMap<>();
 
     /** Forget per-player rate-limit state on logout. */
     public static void onLogout(ServerPlayer player) {
         LAST_SYNC_REQUEST.remove(player.getUUID());
         LAST_ACTION.remove(player.getUUID());
         PENDING_CORRECTION.remove(player.getUUID());
+        LAST_REFUSAL_SYNC.remove(player.getUUID());
     }
 
     /** Send the coalesced correction sync for rate-limit-dropped actions. */
@@ -149,7 +156,12 @@ public final class ServerActions {
         // (sync requests still answered so HUD state stays consistent).
         if ((player.isCreative() || player.isSpectator() || !player.isAlive())
                 && p.action != ModNetwork.Action.REQUEST_SYNC) {
-            ModNetwork.sync(player);
+            long nowR = player.level().getGameTime();
+            Long lastR = LAST_REFUSAL_SYNC.get(player.getUUID());
+            if (lastR == null || nowR - lastR >= 10) {
+                LAST_REFUSAL_SYNC.put(player.getUUID(), nowR);
+                ModNetwork.sync(player);
+            }
             return;
         }
         BackpackData d = PlayerData.get(player);
@@ -222,11 +234,12 @@ public final class ServerActions {
             case CHOOSE_UPGRADE -> {
                 UpgradeCard[] cards = UpgradeCard.values();
                 if (p.a >= 0 && p.a < cards.length) {
-                    int maxBefore = d.maxHealth();
+                    float healthBefore = player.getMaxHealth();
                     changed = d.chooseUpgrade(cards[p.a]);
                     if (changed && cards[p.a] == UpgradeCard.VITALITY) {
                         applyVitality(player);
-                        if (d.maxHealth() > maxBefore) player.heal(2.0f);
+                        float gained = player.getMaxHealth() - healthBefore;
+                        if (gained > 0) player.heal(Math.min(2.0f, gained));
                     }
                 }
             }
@@ -271,6 +284,7 @@ public final class ServerActions {
                 player.setItemSlot(EquipmentSlot.OFFHAND, ItemStack.EMPTY);
                 return true;
             }
+            if (remainder == offhand.getCount()) return false; // nothing fit
             offhand.setCount(remainder); // only what fit left the hand
             return true;
         }
@@ -278,6 +292,8 @@ public final class ServerActions {
         for (int i = 0; i < d.pouch.length; i++) {
             PouchSlot s = d.pouch[i];
             if (s.empty() || s.itemId.equals("minecraft:gold_ingot")) continue;
+            // Corrupt ids are skipped, never block the whole swap.
+            if (PieceItems.stackOf(s.itemId, 1, s.tag).isEmpty()) continue;
             if (PieceItems.itemOf(s.itemId) instanceof BucketItem) { pick = i; break; }
             // Usable non-block items only; blocks belong in the
             // building slot and are never pulled into the offhand.
@@ -403,12 +419,16 @@ public final class ServerActions {
         }
 
         if (PieceItems.isBlockItem(itemId)) {
+            // Corrupt building state must not NPE the click handler.
+            if (d.buildingCount > 0 && d.buildingItemId == null) {
+                d.buildingCount = 0; d.buildingItemId = ""; d.buildingTag = "";
+            }
             int before = slot.count;
             // Clamp to the item's own stack size (signs/banners stack to
             // 16): the building slot must never hold more than one stack.
             int maxStack = Math.max(1, stack.getMaxStackSize());
             boolean sameBuilding = d.buildingCount > 0
-                    && d.buildingItemId.equals(itemId)
+                    && d.buildingItemId != null && d.buildingItemId.equals(itemId)
                     && (slot.tag == null ? "" : slot.tag)
                             .equals(d.buildingTag == null ? "" : d.buildingTag);
             int room = d.buildingCount <= 0 ? maxStack

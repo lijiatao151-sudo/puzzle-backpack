@@ -226,6 +226,12 @@ public final class ModNetwork {
                 orbitPacketOf(player));
     }
 
+    /** Forget the orbit signature (respawn / dimension change) so the
+     *  next sync rebroadcasts to the new tracking set. */
+    public static void forgetOrbitSignature(ServerPlayer player) {
+        ORBIT_SIGNATURES.remove(player.getUUID());
+    }
+
     /** Send one player's orbit list to a watcher who just started tracking. */
     public static void sendOrbitTo(ServerPlayer watcher, ServerPlayer target) {
         CHANNEL.send(PacketDistributor.PLAYER.with(() -> watcher), orbitPacketOf(target));
