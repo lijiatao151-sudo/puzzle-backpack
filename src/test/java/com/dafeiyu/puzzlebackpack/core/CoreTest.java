@@ -1530,4 +1530,82 @@ class CoreTest {
         assertEquals(1, stranded.durability,
                 "stranded tool not repaired, as card text states");
     }
+
+    // ---- 自迭代第3批: attack/mining timing ----
+    @Test void strikeDurationCapCoversCappedMining() {
+        assertEquals(3600, Core.MINING_MAX_TICKS);
+        assertEquals(Core.MINING_MAX_TICKS * 50, Core.MAX_STRIKE_DURATION_MS);
+        assertTrue(Core.MAX_STRIKE_DURATION_MS > 60_000,
+                "long digs must not truncate at the old 60s clamp");
+        assertEquals(Core.MINING_MAX_TICKS,
+                Core.miningTotalTicks(50f, 8f, Core.miningSpeedMultiplier(-1, 2, false, false)));
+    }
+
+    @Test void swingStartBlockedWindowAndPending() {
+        assertFalse(Core.swingStartBlocked(107, 107, false, false), "hit at window edge");
+        assertTrue(Core.swingStartBlocked(106, 107, false, false), "inside 10-tick window");
+        assertTrue(Core.swingStartBlocked(200, 107, true, false), "same sword swinging");
+        assertTrue(Core.swingStartBlocked(200, 107, false, true), "same target in flight");
+        assertFalse(Core.swingStartBlocked(200, 107, false, false));
+    }
+
+    @Test void pendingHitAndMiningRevalidation() {
+        assertTrue(Core.pendingHitValid(true, true, false, true, true, false, 49.0, true));
+        assertFalse(Core.pendingHitValid(true, true, false, true, true, false, 49.01, true),
+                "ran beyond 7 blocks");
+        assertFalse(Core.pendingHitValid(true, true, true, true, true, false, 9, true), "broken");
+        assertFalse(Core.pendingHitValid(true, true, false, false, true, false, 9, true),
+                "mode cycled mid-swing");
+        assertFalse(Core.pendingHitValid(true, true, false, true, false, false, 9, true), "died");
+        assertFalse(Core.pendingHitValid(true, true, false, true, true, false, 9, false),
+                "auto category toggled off");
+        assertTrue(Core.miningStillValid(true, true, true, false, true, true));
+        assertFalse(Core.miningStillValid(true, true, false, false, true, true), "mode cycled");
+        assertFalse(Core.miningStillValid(true, true, true, false, false, true), "block changed");
+        assertFalse(Core.miningStillValid(true, true, true, false, true, false), "out of reach");
+    }
+
+    @Test void knockPeaksAlignWithServerKnockGrid() {
+        // Server knock sound/particles at 300/600/900ms; lunge peaks there.
+        for (long t : new long[]{300, 600, 900, 3000})
+            assertEquals(0.16, Core.miningKnockOffset(t), 1e-9, "contact at " + t + "ms");
+        for (long t : new long[]{450, 750})
+            assertEquals(-0.16, Core.miningKnockOffset(t), 1e-9, "recoil at " + t + "ms");
+        assertTrue(Core.miningKnockDue(106, 100));
+        assertFalse(Core.miningKnockDue(105, 100));
+        assertEquals(75.0f, Core.miningKnockTilt(300), 1e-4);
+    }
+
+    @Test void crackStageMonotonicAndCapped() {
+        assertEquals(0, Core.crackStage(0, 16));
+        assertEquals(0, Core.crackStage(1, 16));
+        assertEquals(5, Core.crackStage(8, 16));
+        assertEquals(9, Core.crackStage(15, 16));
+        assertEquals(9, Core.crackStage(16, 16), "never stage 10");
+        assertEquals(9, Core.crackStage(9999, 16));
+        int prev = -1;
+        for (int e = 0; e <= 3600; e += 37) {
+            int stage = Core.crackStage(e, 3600);
+            assertTrue(stage >= prev && stage <= 9);
+            prev = stage;
+        }
+    }
+
+    @Test void orbitDroopAndAngleHelpers() {
+        assertEquals(105.0f, Core.orbitTilt(true), 1e-6);
+        assertEquals(45.0f, Core.orbitTilt(false), 1e-6);
+        assertEquals(Core.orbitRadius(0) * 0.8, Core.orbitToolRadius(0, true, false), 1e-9);
+        assertEquals(Core.orbitRadius(0) * 0.85, Core.orbitToolRadius(0, false, true), 1e-9);
+        double bob0 = Core.orbitToolHeight(0, 0, 0.0, false);
+        assertEquals(bob0 - 0.55, Core.orbitToolHeight(0, 0, 0.0, true), 1e-9);
+        // Broken tools orbit slower; outer rings counter-rotate.
+        double a = Core.orbitAngle(1.0, 0, 0, 8, false);
+        double b = Core.orbitAngle(1.0, 0, 0, 8, true);
+        assertTrue(b > 0 && b < a, "broken slower: " + b + " < " + a);
+        assertTrue(Core.orbitAngle(1.0, 1, 0, 8, false) < 0.6, "ring1 counter-rotates");
+        // Slot spacing is even within a ring.
+        double s0 = Core.orbitAngle(0.0, 0, 0, 4, false);
+        double s1 = Core.orbitAngle(0.0, 0, 1, 4, false);
+        assertEquals(Math.PI / 2, s1 - s0, 1e-9);
+    }
 }

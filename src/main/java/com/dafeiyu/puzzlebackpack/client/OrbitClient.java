@@ -32,7 +32,11 @@ import java.util.UUID;
  * low and slow (supplement design).
  *
  * Strike animation (0.9.0, purely client-side interpolation; the
- * server settles damage/breaks on its own ticks):
+ * server settles damage/breaks on its own ticks). Strikes run on
+ * game time like the orbit itself, not the wall clock: pausing
+ * (single player) or low TPS freezes/slows the swing together with
+ * the server instead of the tool finishing and returning home while
+ * the dig/hit is still pending (自迭代第3批):
  *  - mode 0 attack, duration Core.ATTACK_ANIM_TICKS*50 = 800ms in
  *    three phases: 0-45% accelerate out to the target (ease-out, the
  *    blade arrives as the server hit lands at ATTACK_HIT_TICK),
@@ -66,7 +70,7 @@ public final class OrbitClient {
     private static final long MINING_FLIGHT_MS = 250;
 
     private static final class Strike {
-        final long startMs;
+        final double startTick;  // game tick (fractional at render) it began
         final int entityId;      // >=0: strike at entity
         final BlockPos block;    // non-null: knock at block
         final String itemId;     // manual tools do not orbit; render one-off
@@ -79,14 +83,26 @@ public final class OrbitClient {
         Vec3 lastTarget;         // target point, kept if it dies mid-swing
         Vec3 fromPos;            // cancel only: where the return starts
         float fromTilt = 45.0f;
-        Strike(int entityId, BlockPos block, String itemId, String tag,
-               int mode, long durationMs) {
-            this.startMs = System.currentTimeMillis();
+        Vec3 startPos;           // restart continuity: fly from here, not home
+        Strike(double startTick, int entityId, BlockPos block, String itemId,
+               String tag, int mode, long durationMs) {
+            this.startTick = startTick;
             this.entityId = entityId; this.block = block;
             this.itemId = itemId; this.tag = tag;
             this.mode = mode;
             this.durationMs = Math.max(1, durationMs);
         }
+        long elapsedMs(double tickFloat) {
+            return Math.max(0, (long) ((tickFloat - startTick) * 50.0));
+        }
+        boolean expired(double tickFloat) { return elapsedMs(tickFloat) >= durationMs; }
+    }
+
+    /** Current game tick for strike starts (packet receipt); -1 when
+     *  no level is loaded, which expires the strike at first render. */
+    private static double currentTick() {
+        Minecraft mc = Minecraft.getInstance();
+        return mc != null && mc.level != null ? mc.level.getGameTime() : -1;
     }
 
     /** One evaluated animation pose; focus is what the tool faces
@@ -111,6 +127,7 @@ public final class OrbitClient {
     public static void strike(UUID player, int pieceId, int entityId, BlockPos block,
                               String itemId, String tag, int mode, int durationMs) {
         StrikeKey key = new StrikeKey(player, pieceId);
+        double tick = currentTick();
         if (mode == MODE_CANCEL) {
             // Return from wherever the tool currently is. The cancel
             // packet carries no item, so keep the running strike's
@@ -120,7 +137,7 @@ public final class OrbitClient {
                 STRIKES.remove(key); // never left home: nothing to fly back
                 return;
             }
-            Strike back = new Strike(-1, null, current.itemId, current.tag,
+            Strike back = new Strike(tick, -1, null, current.itemId, current.tag,
                     MODE_CANCEL, CANCEL_MS);
             back.fromPos = current.lastPos;
             back.fromTilt = current.lastTilt;
@@ -129,7 +146,20 @@ public final class OrbitClient {
             STRIKES.put(key, back);
             return;
         }
-        STRIKES.put(key, new Strike(entityId, block, itemId, tag, mode, durationMs));
+        Strike next = new Strike(tick, entityId, block, itemId, tag, mode, durationMs);
+        // Restart continuity: a fast-cooldown sword (effective
+        // cooldown can be 4 ticks, swing animation 16) starts its
+        // next swing mid-return, and a retargeted dig replaces the
+        // knock -- fly out from where the tool currently is instead
+        // of snapping back to the orbit slot first (自迭代第3批).
+        Strike current = STRIKES.get(key);
+        if (current != null && current.lastPos != null && !current.expired(tick)) {
+            next.startPos = current.lastPos;
+            next.lastPos = current.lastPos;
+            next.lastTilt = current.lastTilt;
+            next.stack = current.stack;
+        }
+        STRIKES.put(key, next);
     }
 
     public static void reset() {
@@ -167,9 +197,9 @@ public final class OrbitClient {
         if (mc.player == null || mc.level == null) return;
         float partial = e.getPartialTick();
         Vec3 cam = mc.gameRenderer.getMainCamera().getPosition();
-        // Game time, not wall clock: pausing freezes the orbit.
-        double time = (mc.level.getGameTime() + partial) / 20.0;
-        long now = System.currentTimeMillis();
+        // Game time, not wall clock: pausing freezes orbit and strikes.
+        double tickFloat = mc.level.getGameTime() + partial;
+        double time = tickFloat / 20.0;
         PoseStack pose = e.getPoseStack();
         MultiBufferSource.BufferSource buffers = mc.renderBuffers().bufferSource();
         boolean drew = false;
@@ -189,7 +219,7 @@ public final class OrbitClient {
             if (player.isSpectator() || player.isCreative() || !player.isAlive()) continue;
             if (player.distanceToSqr(mc.player) > 64 * 64) continue; // distance cull
             List<OrbitEntry> tools = entriesFor(mc, player);
-            drew |= renderManualStrikes(mc, player, tools, partial, now, cam, pose, buffers);
+            drew |= renderManualStrikes(mc, player, tools, partial, tickFloat, cam, pose, buffers);
             if (tools.isEmpty()) continue;
             double px = Mth.lerp(partial, player.xo, player.getX());
             double py = Mth.lerp(partial, player.yo, player.getY());
@@ -201,31 +231,30 @@ public final class OrbitClient {
                 int ring = Core.orbitRing(i);
                 int slot = Core.orbitSlotInRing(i);
                 int ringCount = Math.max(1, Core.orbitRingCount(total, ring));
-                // Outer rings counter-rotate slowly for a layered look.
-                double speed = (ring % 2 == 0 ? 2.2 : -1.7) / (1.0 + ring * 0.25);
-                if (entry.broken) speed *= 0.35;
-                double angle = time * speed + slot * (Math.PI * 2 / ringCount)
-                        + ring * 0.6;
-                double radius = Core.orbitRadius(ring) * (entry.broken ? 0.8 : 1.0);
-                if (player == mc.player && mc.options.getCameraType().isFirstPerson())
-                    radius *= 0.85; // keep tools out of the crosshair
-                double height = Core.orbitHeight(ring)
-                        + Math.sin(time * 3.0 + i * 1.3) * 0.1
-                        - (entry.broken ? 0.55 : 0.0);
+                double angle = Core.orbitAngle(time, ring, slot, ringCount, entry.broken);
+                double radius = Core.orbitToolRadius(ring, entry.broken,
+                        player == mc.player
+                                && mc.options.getCameraType().isFirstPerson());
+                double height = Core.orbitToolHeight(ring, i, time, entry.broken);
                 Vec3 home = new Vec3(px + Math.cos(angle) * radius,
                         py + height, pz + Math.sin(angle) * radius);
                 float yaw = (float) -Math.toDegrees(angle);
-                float tilt = entry.broken ? 105.0f : 45.0f;
+                float tilt = Core.orbitTilt(entry.broken);
                 Vec3 pos = home;
 
                 // Strike animation overrides the orbit slot until it
-                // expires (broken tools just droop, as before).
+                // expires. A tool that breaks mid-swing/dig (durability
+                // is spent at the hit/break, before the return phase)
+                // finishes its return first and only then droops --
+                // snapping straight to the droop slot read as a
+                // teleport (自迭代第3批). No new strike can start on a
+                // broken tool, so this only completes in-flight ones.
                 StrikeKey strikeKey = new StrikeKey(player.getUUID(), entry.pieceId);
                 Strike strike = STRIKES.get(strikeKey);
                 Anim anim = null;
                 long elapsed = 0;
-                if (strike != null && !entry.broken) {
-                    elapsed = now - strike.startMs;
+                if (strike != null) {
+                    elapsed = strike.elapsedMs(tickFloat);
                     if (elapsed >= strike.durationMs) {
                         STRIKES.remove(strikeKey);
                         strike = null;
@@ -259,14 +288,14 @@ public final class OrbitClient {
         // Prune expired strikes every frame, each by its own duration
         // (manual strikes and strikes of culled players are not
         // removed by the orbit loop above).
-        STRIKES.values().removeIf(s -> now - s.startMs > s.durationMs);
+        STRIKES.values().removeIf(s -> s.expired(tickFloat));
     }
 
     /** Manual tools do not orbit, but their strike still animates
      *  once, out from in front of the player and back. */
     private static boolean renderManualStrikes(Minecraft mc, Player player,
                                                List<OrbitEntry> orbiting, float partial,
-                                               long now, Vec3 cam, PoseStack pose,
+                                               double tickFloat, Vec3 cam, PoseStack pose,
                                                MultiBufferSource.BufferSource buffers) {
         boolean drew = false;
         Vec3 home = manualHome(player, partial);
@@ -278,7 +307,7 @@ public final class OrbitClient {
             if (isOrbiting) continue; // orbit loop already animates it
             Strike strike = en.getValue();
             if (strike.itemId == null || strike.itemId.isEmpty()) continue;
-            long elapsed = now - strike.startMs;
+            long elapsed = strike.elapsedMs(tickFloat);
             if (elapsed >= strike.durationMs) continue; // pruned after render
             Anim anim = strikeAnim(mc, player, strike, home, partial, elapsed);
             if (anim == null) continue;
@@ -397,16 +426,19 @@ public final class OrbitClient {
      *  60-100% return home (ease-in-out). */
     private static Anim attackAnim(Strike s, Vec3 home, long elapsedMs, Vec3 target) {
         double t = clamp01(elapsedMs / (double) s.durationMs);
+        // Fly out from the restart position when the previous swing
+        // was still returning, else from the orbit slot.
+        Vec3 from = s.startPos != null ? s.startPos : home;
         if (t < 0.45) {
             double f = easeOutCubic(t / 0.45);
-            return new Anim(home.lerp(target, f),
+            return new Anim(from.lerp(target, f),
                     (float) (45.0 + 55.0 * f), target);
         }
         if (t < 0.60) {
             double u = (t - 0.45) / 0.15;
             // Overshoot a little past the target and settle back,
             // tilt sweeping fast through the hit.
-            Vec3 dir = target.subtract(home);
+            Vec3 dir = target.subtract(from);
             double len = dir.length();
             Vec3 pos = len > 1.0e-4
                     ? target.add(dir.scale(Math.sin(Math.PI * u) * 0.35 / len))
@@ -435,14 +467,16 @@ public final class OrbitClient {
         Vec3 axis = len > 1.0e-4 ? toPlayer.scale(1.0 / len) : new Vec3(0, 0, 1);
         Vec3 knockPoint = blockCenter.add(axis.scale(0.55));
         // Knock oscillation along player->block (-axis): the tool
-        // lunges into the block face and recoils, tilt with it.
-        double phase = Math.PI * 2 * elapsedMs / 300.0;
-        Vec3 knockPos = knockPoint.add(axis.scale(-Math.sin(phase) * 0.16));
-        float knockTilt = (float) (75.0 + Math.cos(phase) * 30.0);
+        // lunges into the block face and recoils, tilt with it. The
+        // lunge peaks on the server's 300ms knock sound/particle
+        // grid (Core.miningKnockPhase, 自迭代第3批).
+        Vec3 knockPos = knockPoint.add(axis.scale(-Core.miningKnockOffset(elapsedMs)));
+        float knockTilt = Core.miningKnockTilt(elapsedMs);
 
         if (elapsedMs < MINING_FLIGHT_MS) {
             double f = easeOutCubic(elapsedMs / (double) MINING_FLIGHT_MS);
-            return new Anim(home.lerp(knockPos, f),
+            Vec3 from = s.startPos != null ? s.startPos : home;
+            return new Anim(from.lerp(knockPos, f),
                     (float) (45.0 + (knockTilt - 45.0) * f), blockCenter);
         }
         long returnStart = s.durationMs - MINING_FLIGHT_MS;

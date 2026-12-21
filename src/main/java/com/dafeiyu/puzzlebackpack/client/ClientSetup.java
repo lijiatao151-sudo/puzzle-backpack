@@ -334,11 +334,37 @@ public final class ClientSetup {
     // actually hand-mine (ready MANUAL tool, no ready AUTO tool):
     // giving the client speed during AUTO fly-digging would let its
     // prediction finish first and flicker the block back.
-    private static PieceKind divisionKind(net.minecraft.world.level.block.state.BlockState state) {
-        if (state.is(net.minecraft.tags.BlockTags.MINEABLE_WITH_AXE)) return PieceKind.AXE;
-        if (state.is(net.minecraft.tags.BlockTags.MINEABLE_WITH_PICKAXE)) return PieceKind.PICKAXE;
-        if (state.is(net.minecraft.tags.BlockTags.MINEABLE_WITH_SHOVEL)) return PieceKind.SHOVEL;
-        return null;
+    /** Effective mining speed incl. Efficiency, the server's
+     *  selection score (RuntimeEvents.miningScore). */
+    private static double miningScore(Piece pc) {
+        int eff = PieceItems.enchantLevel(pc,
+                net.minecraft.world.item.enchantment.Enchantments.BLOCK_EFFICIENCY);
+        return pc.tier.mineSpeed + (eff > 0 ? eff * eff + 1 : 0);
+    }
+    /** Mirror of the server's requiredKind: multi-tag blocks use
+     *  whichever division tool is actually ready, not always the
+     *  first tag's kind (自迭代第3批). */
+    private static PieceKind requiredKind(BackpackData d,
+            net.minecraft.world.level.block.state.BlockState state) {
+        PieceKind[] kinds = {PieceKind.AXE, PieceKind.PICKAXE, PieceKind.SHOVEL};
+        net.minecraft.tags.TagKey<net.minecraft.world.level.block.Block>[] tags =
+                new net.minecraft.tags.TagKey[]{
+                        net.minecraft.tags.BlockTags.MINEABLE_WITH_AXE,
+                        net.minecraft.tags.BlockTags.MINEABLE_WITH_PICKAXE,
+                        net.minecraft.tags.BlockTags.MINEABLE_WITH_SHOVEL};
+        PieceKind first = null;
+        for (int i = 0; i < kinds.length; i++) {
+            if (!state.is(tags[i])) continue;
+            if (first == null) first = kinds[i];
+            boolean readyAuto = false;
+            for (Piece pc : d.pieces)
+                if (pc.inGrid && pc.kind == kinds[i] && pc.mode == ToolMode.AUTO
+                        && !pc.broken() && pc.cooldown <= 0) { readyAuto = true; break; }
+            if (readyAuto || d.bestTool(kinds[i], 0, false, true,
+                    ClientSetup::miningScore) != null)
+                return kinds[i];
+        }
+        return first;
     }
     private static int neededTier(net.minecraft.world.level.block.state.BlockState state) {
         return state.is(net.minecraft.tags.BlockTags.NEEDS_DIAMOND_TOOL) ? 3
@@ -352,9 +378,18 @@ public final class ClientSetup {
             if (pc.mode == ToolMode.AUTO && pc.cooldown <= 0
                     && pc.tier.harvestLevel() >= needed)
                 return null; // AUTO tool will fly: no client prediction speed
-            if (pc.mode == ToolMode.MANUAL && pc.cooldown <= 0
-                    && pc.tier.harvestLevel() >= needed
-                    && (best == null || pc.tier.mineSpeed > best.tier.mineSpeed))
+            if (pc.mode != ToolMode.MANUAL || pc.cooldown > 0
+                    || pc.tier.harvestLevel() < needed) continue;
+            // Same choice the server makes (bestTools): effective
+            // speed incl. Efficiency first -- a stone pick with
+            // Efficiency V out-mines a plain iron pick, and picking
+            // by bare tier speed made client prediction lag the
+            // server break (自迭代第3批) -- then tier, then id.
+            if (best == null || miningScore(pc) > miningScore(best) + 1e-9
+                    || (Math.abs(miningScore(pc) - miningScore(best)) <= 1e-9
+                        && (pc.tier.ordinal() > best.tier.ordinal()
+                            || (pc.tier.ordinal() == best.tier.ordinal()
+                                && pc.id < best.id))))
                 best = pc;
         }
         return best;
@@ -367,7 +402,7 @@ public final class ClientSetup {
                 || mc.player.isCreative() || mc.player.isSpectator()) return;
         BackpackData d = ClientData.get();
         if (!d.initialized) return;
-        PieceKind kind = divisionKind(e.getState());
+        PieceKind kind = requiredKind(d, e.getState());
         if (kind == null) return;
         Piece tool = handTool(d, kind, neededTier(e.getState()));
         if (tool == null) return;
@@ -391,7 +426,7 @@ public final class ClientSetup {
                 || mc.player.isCreative() || mc.player.isSpectator()) return;
         BackpackData d = ClientData.get();
         if (!d.initialized) return;
-        PieceKind kind = divisionKind(e.getTargetBlock());
+        PieceKind kind = requiredKind(d, e.getTargetBlock());
         if (kind == null) return;
         if (handTool(d, kind, neededTier(e.getTargetBlock())) != null)
             e.setCanHarvest(true);

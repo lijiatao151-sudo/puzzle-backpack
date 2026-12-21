@@ -155,6 +155,23 @@ public class RuntimeEvents {
         if (e.getEntity() instanceof ServerPlayer watcher && !fake(watcher)
                 && e.getTarget() instanceof ServerPlayer target && !fake(target)) {
             ModNetwork.sendOrbitTo(watcher, target);
+            // A watcher who arrives mid-dig must see the tool knocking
+            // at the block, not orbiting: resend the sustained mining
+            // strike with the remaining duration (the finish/cancel
+            // packet reaches tracking players, so it still ends
+            // cleanly). Attack swings are 16 ticks and not resent.
+            Mining m = activeMining.get(target.getUUID());
+            if (m != null) {
+                Piece tool = PlayerData.get(target).byId(m.pieceId);
+                if (tool != null) {
+                    String itemId = tool.itemId;
+                    if (itemId == null || itemId.isEmpty())
+                        itemId = PieceItems.idOf(PieceItems.iconStack(tool));
+                    int remainingMs = Math.max(300, (m.totalTicks - m.elapsed) * 50);
+                    ModNetwork.strikeMiningTo(watcher, target, m.pieceId, m.pos,
+                            remainingMs, itemId, tool.tag);
+                }
+            }
         }
     }
 
@@ -521,8 +538,13 @@ public class RuntimeEvents {
                         new HeldSwap(heldTool, sp.getMainHandItem()));
                 sp.setItemInHand(InteractionHand.MAIN_HAND, heldTool);
             }
-            spendDurability(d, tool);
+            // Trigger before spending durability (sword path does the
+            // same: cooldown at swing start, durability at landing):
+            // spending first made the final point of durability skip
+            // the cooldown and the gear cut entirely, so a repaired
+            // tool was instantly ready (自迭代第3批).
             d.onToolTriggered(tool);
+            spendDurability(d, tool);
             d.totalBlocks++;
             ServerActions.syncAndSave(sp);
         }
@@ -725,17 +747,24 @@ public class RuntimeEvents {
                 return;
             }
             pendingMine.remove(sp.getUUID());
-            m = startMining(sp, pending.pos(), pending.kind(), tool, state);
+            startMining(sp, pending.pos(), pending.kind(), tool, state);
+            // Do not also advance the dig this tick: a fresh click
+            // starts in the interact event and first advances on the
+            // next player tick, so advancing here finished queued
+            // digs one tick before their knock animation and made
+            // queued instant-break blocks send strike+cancel in the
+            // same tick (the tool never visibly darted over).
+            return;
         }
         Piece tool = d.byId(m.pieceId);
         BlockState state = sp.level().getBlockState(m.pos);
         // Re-validate every tick (server authoritative): tool still AUTO
         // and unbroken, block unchanged, still in reach. (Line of sight
         // was checked once at click time; looking away does not cancel.)
-        boolean valid = tool != null && tool.inGrid && tool.kind == m.kind
-                && tool.mode == ToolMode.AUTO && !tool.broken()
-                && state.is(m.state.getBlock())
-                && withinDigReach(sp, m.pos, 7.0);
+        boolean valid = tool != null && Core.miningStillValid(
+                tool.inGrid, tool.kind == m.kind, tool.mode == ToolMode.AUTO,
+                tool.broken(), state.is(m.state.getBlock()),
+                withinDigReach(sp, m.pos, 7.0));
         if (!valid) { cancelMining(sp); return; }
 
         float hardness = state.getDestroySpeed(sp.level(), m.pos);
@@ -746,18 +775,24 @@ public class RuntimeEvents {
         // just the sound/particles/swing every 6 ticks.
         m.elapsed++;
         if (m.elapsed >= m.totalTicks) { finishMining(sp, m); return; }
-        float progress = Core.miningProgress(m.elapsed, m.totalTicks);
-        int stage = Math.min(9, (int) (progress * 10));
-        sp.level().destroyBlockProgress(sp.getId(), m.pos, stage);
-        if (time - m.lastKnockTick >= 6) {
+        sp.level().destroyBlockProgress(sp.getId(), m.pos,
+                Core.crackStage(m.elapsed, m.totalTicks));
+        if (Core.miningKnockDue(time, m.lastKnockTick)) {
             m.lastKnockTick = time;
             sp.swing(InteractionHand.MAIN_HAND, true);
             sp.level().playSound(null, m.pos, state.getSoundType().getHitSound(),
                     SoundSource.BLOCKS, 0.6f, 1.0f);
-            if (sp.level() instanceof ServerLevel sl)
+            if (sp.level() instanceof ServerLevel sl) {
+                // Spawn on the face toward the player, not the block
+                // centre: centre-spawned particles are mostly hidden
+                // inside the block (自迭代第3批).
+                Vec3 centre = Vec3.atCenterOf(m.pos);
+                Vec3 toEye = sp.getEyePosition().subtract(centre);
+                double len = toEye.length();
+                Vec3 at = len > 1.0e-4 ? centre.add(toEye.scale(0.55 / len)) : centre;
                 sl.sendParticles(new BlockParticleOption(ParticleTypes.BLOCK, state),
-                        m.pos.getX() + 0.5, m.pos.getY() + 0.5, m.pos.getZ() + 0.5,
-                        6, 0.3, 0.3, 0.3, 0.05);
+                        at.x, at.y, at.z, 6, 0.25, 0.25, 0.25, 0.05);
+            }
         }
     }
 
@@ -941,29 +976,53 @@ public class RuntimeEvents {
         }
         long time = sp.level().getGameTime();
         boolean dirty = false;
-        // Settle swings whose blade connects this tick, before looking
-        // for new targets: a kill/whiff here frees the invulnerable
-        // window logic for a fresh swing in the same tick.
-        dirty |= tickPendingHits(sp, d, time);
-        // Sleeping pauses digging and eating too, not just the sword.
-        if (sp.isSleeping()) cancelMining(sp);
-        else tickMining(sp, d, time); // AUTO tool digging (left-click)
+        // Sleeping pauses digging, eating and the sword -- including
+        // swings already in flight, which whiff instead of landing
+        // from bed (mining was already cancelled the same way).
+        if (sp.isSleeping()) {
+            cancelMining(sp);
+            clearPendingHits(sp);
+        } else {
+            // Settle swings whose blade connects this tick, before
+            // looking for new targets: a kill/whiff here frees the
+            // invulnerable window logic for a fresh swing this tick.
+            dirty |= tickPendingHits(sp, d, time);
+            tickMining(sp, d, time); // AUTO tool digging (left-click)
+        }
 
         java.util.List<Piece> grid = d.gridPieces();
         // Auto sword (video: sword fights by itself, AUTO mode only).
         // Sleeping pauses it: no fighting monsters from bed.
         if (time % 2 == 0 && !sp.isSleeping()) {
-            LivingEntity target = null;
-            boolean searched = false;
             // Strongest first: hits on one target share a 10-tick
-            // window, a weak sword must not consume it first.
+            // window, a weak sword must not consume it first. When
+            // the nearest target is window-blocked (or already has a
+            // swing in flight), swords spread to the next visible
+            // target instead of idling behind it -- with several
+            // swords and several mobs only one mob was ever attacked
+            // (自迭代第3批). A sword with its own swing in flight is
+            // skipped outright so it does not block targets for the
+            // other swords.
+            java.util.List<LivingEntity> targets = null;
+            java.util.Set<Integer> blockedTargets = new java.util.HashSet<>();
             for (Piece sword : d.readyAutoSwords()) {
-                if (!searched) { target = findTarget(sp, d); searched = true; }
-                if (target == null) break;
-                if (!target.isAlive()) { target = findTarget(sp, d); if (target == null) break; }
-                // Starts the swing only; damage settles ATTACK_HIT_TICK
-                // ticks later in tickPendingHits.
-                dirty |= beginStrike(sp, d, sword, target, false);
+                boolean swinging = false;
+                for (PendingHit h : pendingHits)
+                    if (h.player().equals(sp.getUUID()) && h.pieceId() == sword.id) {
+                        swinging = true; break;
+                    }
+                if (swinging) continue;
+                if (targets == null) targets = findTargets(sp, d);
+                if (targets.isEmpty()) break;
+                for (LivingEntity target : targets) {
+                    if (!target.isAlive() || blockedTargets.contains(target.getId()))
+                        continue;
+                    // Starts the swing only; damage settles
+                    // ATTACK_HIT_TICK ticks later in tickPendingHits.
+                    if (beginStrike(sp, d, sword, target, false)) dirty = true;
+                    blockedTargets.add(target.getId());
+                    break;
+                }
             }
         }
 
@@ -1052,12 +1111,15 @@ public class RuntimeEvents {
         long now = sp.level().getGameTime();
         long hitTick = now + Core.ATTACK_HIT_TICK;
         SwordKey swordKey = new SwordKey(sp.getUUID(), target.getId());
-        if (hitTick < nextSwordHitTick.getOrDefault(swordKey, 0L)) return false;
+        boolean pendingSameSword = false, pendingSameTarget = false;
         for (PendingHit h : pendingHits) {
             if (!h.player().equals(sp.getUUID())) continue;
-            if (h.pieceId() == sword.id) return false; // one swing per sword
-            if (h.targetId() == target.getId()) return false; // window, see above
+            if (h.pieceId() == sword.id) pendingSameSword = true;
+            if (h.targetId() == target.getId()) pendingSameTarget = true;
         }
+        if (Core.swingStartBlocked(hitTick,
+                nextSwordHitTick.getOrDefault(swordKey, 0L),
+                pendingSameSword, pendingSameTarget)) return false;
         ModNetwork.strikeEntity(sp, sword, target.getId()); // animation starts
         d.onToolTriggered(sword); // cooldown from swing start, as before
         pendingHits.add(new PendingHit(sp.getUUID(), sword.id, target.getId(),
@@ -1080,15 +1142,17 @@ public class RuntimeEvents {
             if (!h.player().equals(sp.getUUID()) || h.hitTick() > time) continue;
             it.remove();
             Piece sword = d.byId(h.pieceId());
-            if (sword == null || !sword.inGrid || sword.kind != PieceKind.SWORD
-                    || sword.broken()
-                    || sword.mode != (h.manual() ? ToolMode.MANUAL : ToolMode.AUTO))
-                continue;
             Entity entity = sp.level().getEntity(h.targetId());
-            if (!(entity instanceof LivingEntity target) || target == sp
-                    || !target.isAlive() || sp.distanceToSqr(target) > 49.0)
-                continue; // died / despawned / ran beyond 7 blocks: whiff
-            if (!h.manual() && !autoTargetAllowed(sp, d, target)) continue;
+            // Died / despawned / changed dimension: getEntity in the
+            // attacker's level finds nothing (entity ids are a global
+            // counter, so no other entity can alias the target).
+            if (!(entity instanceof LivingEntity target)) continue;
+            boolean valid = sword != null && Core.pendingHitValid(
+                    sword.inGrid, sword.kind == PieceKind.SWORD, sword.broken(),
+                    sword.mode == (h.manual() ? ToolMode.MANUAL : ToolMode.AUTO),
+                    target.isAlive(), target == sp, sp.distanceToSqr(target),
+                    h.manual() || autoTargetAllowed(sp, d, target));
+            if (!valid) continue; // whiff: cooldown spent, no durability
             dirty |= landSwordHit(sp, d, sword, target, h.manual());
         }
         return dirty;
@@ -1230,7 +1294,10 @@ public class RuntimeEvents {
         return cat != 0 && (d.autoTargetMask & cat) != 0;
     }
 
-    private LivingEntity findTarget(ServerPlayer sp, BackpackData d) {
+    /** Visible auto-attack targets, nearest first (capped: more
+     *  swords than this cannot all swing in one search tick anyway,
+     *  and line-of-sight is the expensive check). */
+    private List<LivingEntity> findTargets(ServerPlayer sp, BackpackData d) {
         AABB box = sp.getBoundingBox().inflate(6.0, 6.0, 6.0);
         List<LivingEntity> candidates = new ArrayList<>();
         for (LivingEntity e : sp.level().getEntitiesOfClass(LivingEntity.class, box)) {
@@ -1238,12 +1305,13 @@ public class RuntimeEvents {
             if (!autoTargetAllowed(sp, d, e)) continue;
             candidates.add(e);
         }
-        // Nearest first; line-of-sight (the expensive check) only until
-        // the first visible candidate.
         candidates.sort(Comparator.comparingDouble(sp::distanceToSqr));
-        for (LivingEntity e : candidates)
-            if (sp.hasLineOfSight(e)) return e;
-        return null;
+        List<LivingEntity> visible = new ArrayList<>();
+        for (LivingEntity e : candidates) {
+            if (visible.size() >= 8) break;
+            if (sp.hasLineOfSight(e)) visible.add(e);
+        }
+        return visible;
     }
 
     private int category(LivingEntity e, ServerPlayer sp) {

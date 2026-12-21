@@ -202,7 +202,11 @@ public final class ModNetwork {
             // a plain attack swing, duration to a sane animation span.
             int mode = buf.readVarInt();
             if (mode < MODE_ATTACK || mode > MODE_CANCEL) mode = MODE_ATTACK;
-            int durationMs = Math.max(1, Math.min(60_000, buf.readVarInt()));
+            // Clamp must cover a capped mining knock (3600 ticks =
+            // 180s); the old 60s clamp truncated long digs' animation
+            // while the server kept digging (自迭代第3批).
+            int durationMs = Math.max(1,
+                    Math.min(Core.MAX_STRIKE_DURATION_MS, buf.readVarInt()));
             return new StrikePacket(player, pieceId, entityId, block,
                     itemId, tag, mode, durationMs);
         }
@@ -314,6 +318,16 @@ public final class ModNetwork {
                         itemId, tag, StrikePacket.MODE_MINING, durationMs));
     }
 
+    /** Mining knock resent to one watcher who started tracking the
+     *  digger mid-dig (remaining duration; see RuntimeEvents). */
+    public static void strikeMiningTo(ServerPlayer watcher, ServerPlayer player,
+                                      int pieceId, BlockPos pos, int durationMs,
+                                      String itemId, String tag) {
+        CHANNEL.send(PacketDistributor.PLAYER.with(() -> watcher),
+                new StrikePacket(player.getUUID(), pieceId, -1, pos,
+                        itemId, tag, StrikePacket.MODE_MINING, durationMs));
+    }
+
     /** Cancel/return (mode 2): mining finished or aborted early; the
      *  client flies the tool back from its current position (250ms)
      *  instead of snapping it to the orbit slot. */
@@ -321,12 +335,6 @@ public final class ModNetwork {
         CHANNEL.send(PacketDistributor.TRACKING_ENTITY_AND_SELF.with(() -> player),
                 new StrikePacket(player.getUUID(), pieceId, -1, null,
                         "", "", StrikePacket.MODE_CANCEL, 250));
-    }
-
-    /** Legacy short block knock; mining now uses strikeMining +
-     *  cancelStrike so the tool stays at the block for the whole dig. */
-    public static void strikeBlock(ServerPlayer player, int pieceId, BlockPos pos) {
-        strikeMining(player, pieceId, pos, 500, "", "");
     }
 
     public static void sendAction(ActionPacket packet) {

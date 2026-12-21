@@ -135,6 +135,53 @@ public final class Core {
     public static final int ATTACK_ANIM_TICKS = 16;
     /** Tick within the swing animation at which the hit lands. */
     public static final int ATTACK_HIT_TICK = 7;
+    /** Longest mining cycle, in ticks (3 minutes, extreme hardness). */
+    public static final int MINING_MAX_TICKS = 3600;
+    /** Longest strike animation the network layer may carry: a capped
+     *  mining knock lasts MINING_MAX_TICKS * 50ms. The packet decode
+     *  clamp must cover this or long digs (fatigue / underwater +
+     *  airborne obsidian) lose their knocking tool after 60s while
+     *  the server keeps digging for up to 180s (自迭代第3批). */
+    public static final int MAX_STRIKE_DURATION_MS = MINING_MAX_TICKS * 50;
+
+    /**
+     * May a sword swing start? Blocked when its hit tick would land
+     * inside the target's 10-tick invulnerable window, when the same
+     * sword already has a swing in flight (cooldown can be cut to
+     * zero mid-swing by gear/hourglass), or when another sword's hit
+     * on the same target is already in flight (its landing opens a
+     * fresh window, so several swords cannot stack hits faster than
+     * every 10 ticks on one target).
+     */
+    public static boolean swingStartBlocked(long hitTick, long nextAllowedHitTick,
+            boolean pendingSameSword, boolean pendingSameTarget) {
+        return hitTick < nextAllowedHitTick || pendingSameSword || pendingSameTarget;
+    }
+
+    /**
+     * Pending-hit settle re-validation (server authoritative): the
+     * sword is still a grid sword in the mode that swung and
+     * unbroken, the target is alive, is not the attacker, is within
+     * 7 blocks (distSqr &lt;= 49), and auto targets are still in an
+     * allowed category (manual swings pass autoAllowed=true). Any
+     * failure is a clean whiff: cooldown spent, no durability.
+     */
+    public static boolean pendingHitValid(boolean swordInGrid, boolean swordKind,
+            boolean swordBroken, boolean modeMatches, boolean targetAlive,
+            boolean targetIsSelf, double distSqr, boolean autoAllowed) {
+        return swordInGrid && swordKind && !swordBroken && modeMatches
+                && targetAlive && !targetIsSelf && distSqr <= 49.0 && autoAllowed;
+    }
+
+    /**
+     * Per-tick mining re-validation: the flying tool is still a grid
+     * AUTO tool of the dig's kind and unbroken, the block is still
+     * the same block, and it is still within dig reach.
+     */
+    public static boolean miningStillValid(boolean toolInGrid, boolean kindMatches,
+            boolean modeAuto, boolean toolBroken, boolean blockSame, boolean reachOk) {
+        return toolInGrid && kindMatches && modeAuto && !toolBroken && blockSame && reachOk;
+    }
 
     /**
      * Total ticks for one orbit-tool mining cycle. Vanilla break time is
@@ -152,8 +199,41 @@ public final class Core {
         double m = multiplier > 0.0f ? multiplier : 1.0;
         double vanilla = hardness * 30.0 / (s * m);
         double ticks = Math.ceil(vanilla * 1.25);
-        if (!(ticks < 3600.0)) return 3600; // cap, incl. infinite hardness
+        if (!(ticks < MINING_MAX_TICKS)) return MINING_MAX_TICKS; // cap, incl. infinite
         return Math.max(ATTACK_ANIM_TICKS, (int) ticks);
+    }
+
+    /** Vanilla crack stage 0-9 for a dig in progress (never 10: the
+     *  block breaks and the stage clears instead). */
+    public static int crackStage(int elapsedTicks, int totalTicks) {
+        return Math.min(9, (int) (miningProgress(elapsedTicks, totalTicks) * 10));
+    }
+
+    /** Server knock sound/particles cadence: first knock 6 ticks
+     *  (300ms) after the dig starts, then every 6 ticks. */
+    public static boolean miningKnockDue(long time, long lastKnockTick) {
+        return time - lastKnockTick >= 6;
+    }
+
+    /**
+     * Client knock oscillation phase. The server plays the knock
+     * sound/particles at 300/600/900...ms into the dig, so the
+     * tool's lunge into the block face (sin = 1) must peak on that
+     * same 300ms grid; the old unshifted phase peaked at
+     * 75/375/675...ms and every knock sound landed while the tool
+     * was recoiling (自迭代第3批).
+     */
+    public static double miningKnockPhase(long elapsedMs) {
+        return Math.PI * 2 * elapsedMs / 300.0 - Math.PI * 1.5;
+    }
+    /** Knock offset along the player->block axis, in blocks:
+     *  +0.16 driven into the face at each server knock, -0.16 recoiled. */
+    public static double miningKnockOffset(long elapsedMs) {
+        return Math.sin(miningKnockPhase(elapsedMs)) * 0.16;
+    }
+    /** Knock tilt in degrees, swinging with the lunge. */
+    public static float miningKnockTilt(long elapsedMs) {
+        return (float) (75.0 + Math.cos(miningKnockPhase(elapsedMs)) * 30.0);
     }
 
     /** Mining crack progress in [0,1]; a non-positive total is done once started. */
@@ -256,6 +336,37 @@ public final class Core {
                 - Math.max(0, Math.min(1024, ring)) * 0.05f;
         return Math.max(0.4f, s);
     }
+    /**
+     * Orbit angle for one tool. Outer rings counter-rotate slowly
+     * for a layered look; broken tools droop around at 35% speed.
+     * timeSeconds is game time (pausing freezes the orbit).
+     */
+    public static double orbitAngle(double timeSeconds, int ring, int slot,
+            int ringCount, boolean broken) {
+        double speed = (ring % 2 == 0 ? 2.2 : -1.7) / (1.0 + Math.max(0, ring) * 0.25);
+        if (broken) speed *= 0.35;
+        return timeSeconds * speed
+                + Math.max(0, slot) * (Math.PI * 2 / Math.max(1, ringCount))
+                + Math.max(0, ring) * 0.6;
+    }
+    /** Orbit radius incl. broken droop (pulled in to 80%) and the
+     *  local player's first-person shrink (keeps tools out of the
+     *  crosshair). */
+    public static double orbitToolRadius(int ring, boolean broken,
+            boolean localFirstPerson) {
+        double radius = orbitRadius(ring) * (broken ? 0.8 : 1.0);
+        if (localFirstPerson) radius *= 0.85;
+        return radius;
+    }
+    /** Orbit height incl. bob and broken droop (-0.55, supplement). */
+    public static double orbitToolHeight(int ring, int index,
+            double timeSeconds, boolean broken) {
+        return orbitHeight(ring)
+                + Math.sin(timeSeconds * 3.0 + index * 1.3) * 0.1
+                - (broken ? 0.55 : 0.0);
+    }
+    /** Orbit tilt in degrees: broken tools hang at 105, working at 45. */
+    public static float orbitTilt(boolean broken) { return broken ? 105.0f : 45.0f; }
 
     /** Legacy rectangle stages, only for old-save migration. */
     public static final int[][] STAGES = {{5,3},{7,3},{9,3},{9,4},{9,5},{9,6}};
