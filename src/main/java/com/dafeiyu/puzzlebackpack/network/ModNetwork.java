@@ -31,7 +31,9 @@ import java.util.function.Supplier;
 public final class ModNetwork {
     // "5": StrikePacket gained mode + durationMs (timed attack swing /
     // sustained mining knock / cancel-return), see StrikePacket.
-    private static final String PROTOCOL = "6";
+    // "7": SyncPacket gained a per-player sequence number; the
+    // client requests a full resync when it sees a gap (100条#16).
+    private static final String PROTOCOL = "7";
     // Created in register() (common setup), not at class-init: loading
     // this class for its packet codecs must not touch the network
     // registry before FML is ready for it.
@@ -90,16 +92,31 @@ public final class ModNetwork {
     }
 
     public static final class SyncPacket {
+        public final int seq;
         public final CompoundTag tag;
-        public SyncPacket(CompoundTag tag) { this.tag = tag; }
-        static void encode(SyncPacket p, FriendlyByteBuf buf) { buf.writeNbt(p.tag); }
-        static SyncPacket decode(FriendlyByteBuf buf) { return new SyncPacket(buf.readNbt()); }
+        public SyncPacket(int seq, CompoundTag tag) {
+            this.seq = seq; this.tag = tag;
+        }
+        static void encode(SyncPacket p, FriendlyByteBuf buf) {
+            buf.writeVarInt(p.seq);
+            buf.writeNbt(p.tag);
+        }
+        static SyncPacket decode(FriendlyByteBuf buf) {
+            return new SyncPacket(buf.readVarInt(), buf.readNbt());
+        }
         static void handle(SyncPacket p, Supplier<NetworkEvent.Context> ctx) {
             NetworkEvent.Context c = ctx.get();
-            c.enqueueWork(() -> net.minecraftforge.fml.DistExecutor.unsafeRunWhenOn(net.minecraftforge.api.distmarker.Dist.CLIENT, () -> () -> ClientData.update(p.tag)));
+            c.enqueueWork(() -> net.minecraftforge.fml.DistExecutor.unsafeRunWhenOn(
+                    net.minecraftforge.api.distmarker.Dist.CLIENT,
+                    () -> () -> {
+                        if (ClientData.update(p.seq, p.tag))
+                            sendAction(new ActionPacket(Action.REQUEST_SYNC));
+                    }));
             c.setPacketHandled(true);
         }
     }
+
+    private static final Map<UUID, Integer> SYNC_SEQ = new ConcurrentHashMap<>();
 
     /** A player's AUTO orbit tool list, broadcast to tracking players. */
     public static final class OrbitPacket {
@@ -248,8 +265,9 @@ public final class ModNetwork {
         // writeForSync strips the offer seed and degrades oversized
         // item NBT so one sync always fits a single payload packet.
         CompoundTag tag = DataNbt.writeForSync(PlayerData.get(player));
+        int seq = SYNC_SEQ.merge(player.getUUID(), 1, Integer::sum);
         CHANNEL.send(PacketDistributor.PLAYER.with(() -> player),
-                new SyncPacket(tag));
+                new SyncPacket(seq, tag));
         broadcastOrbitIfChanged(player);
     }
 

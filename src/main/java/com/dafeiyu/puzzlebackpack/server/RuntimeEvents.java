@@ -131,6 +131,14 @@ public class RuntimeEvents {
         }
     }
 
+    /** Flush all cached backpacks on server stop (100条#15): the
+     *  last seconds of state must not depend on a clean logout. */
+    @SubscribeEvent
+    public void onServerStopping(
+            net.minecraftforge.event.server.ServerStoppingEvent e) {
+        PlayerData.flushAll(e.getServer().getPlayerList().getPlayers());
+    }
+
     @SubscribeEvent
     public void onLogout(PlayerEvent.PlayerLoggedOutEvent e) {
         if (e.getEntity() instanceof ServerPlayer sp) {

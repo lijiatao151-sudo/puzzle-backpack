@@ -134,6 +134,24 @@ class DataNbtTest {
         assertFalse(d.pieces.get(1).inGrid, "overlapping piece returns to tray");
     }
 
+    /** 100条#10: every migration path has a fixture (V1 here,
+     *  V2 below, V3 round-trip above). */
+    @Test void legacyV1Migration() {
+        CompoundTag t = new CompoundTag();
+        t.putInt("Version", 1);
+        t.putBoolean("Initialized", true);
+        t.putInt("Capacity", 30); // old open-30-cells save
+        t.putInt("Level", 4);
+        BackpackData d = DataNbt.read(t);
+        assertTrue(d.initialized);
+        assertEquals(4, d.level);
+        assertTrue(d.unlockedCount() >= 15,
+                "legacy capacity never shrinks below the 15 starter cells");
+        // Writing back upgrades the format version.
+        assertEquals(DataNbt.VERSION,
+                DataNbt.write(d).getInt("Version"));
+    }
+
     @Test void legacyV2Migration() {
         CompoundTag t = new CompoundTag();
         t.putInt("Version", 2);

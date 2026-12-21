@@ -49,6 +49,7 @@ public class PuzzleBackpackMod {
         modBus.addListener(this::commonSetup);
         modBus.addListener(this::creativeTab);
         MinecraftForge.EVENT_BUS.register(new com.dafeiyu.puzzlebackpack.server.RuntimeEvents());
+        MinecraftForge.EVENT_BUS.register(new com.dafeiyu.puzzlebackpack.server.ModCommands());
         DistExecutor.unsafeRunWhenOn(Dist.CLIENT, () -> ClientSetup::init);
     }
 

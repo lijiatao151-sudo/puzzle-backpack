@@ -71,8 +71,42 @@ public final class PlayerData {
     public static void save(ServerPlayer player, BackpackData d) {
         CompoundTag root = player.getPersistentData();
         CompoundTag persisted = root.getCompound(Player.PERSISTED_NBT_TAG);
+        // Pre-migration backup (100条#9): overwriting an older-format
+        // save keeps the previous compound under KEY+"Backup" so a
+        // bad migration can be rolled back by hand / migrate command.
+        CompoundTag old = persisted.getCompound(KEY);
+        if (!old.isEmpty()
+                && old.getInt("Version") != DataNbt.VERSION
+                && !persisted.contains(KEY + "Backup"))
+            persisted.put(KEY + "Backup", old.copy());
         persisted.put(KEY, DataNbt.write(d));
         root.put(Player.PERSISTED_NBT_TAG, persisted);
+    }
+
+    /** Flush every cached player (server stopping, 100条#15). */
+    public static void flushAll(java.util.Collection<ServerPlayer> players) {
+        for (ServerPlayer p : players) save(p);
+    }
+
+    /** Command support: drop cache + persisted data (reset/cleanup). */
+    public static void clear(ServerPlayer player, boolean keepBackup) {
+        CACHE.remove(player.getUUID());
+        CompoundTag root = player.getPersistentData();
+        CompoundTag persisted = root.getCompound(Player.PERSISTED_NBT_TAG);
+        persisted.remove(KEY);
+        if (!keepBackup) persisted.remove(KEY + "Backup");
+        root.put(Player.PERSISTED_NBT_TAG, persisted);
+    }
+
+    /** Command support: restore the pre-migration backup if present. */
+    public static boolean restoreBackup(ServerPlayer player) {
+        CompoundTag root = player.getPersistentData();
+        CompoundTag persisted = root.getCompound(Player.PERSISTED_NBT_TAG);
+        if (!persisted.contains(KEY + "Backup")) return false;
+        persisted.put(KEY, persisted.getCompound(KEY + "Backup").copy());
+        root.put(Player.PERSISTED_NBT_TAG, persisted);
+        CACHE.remove(player.getUUID());
+        return true;
     }
 
     public static void save(ServerPlayer player) {
