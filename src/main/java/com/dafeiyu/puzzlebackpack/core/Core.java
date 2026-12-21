@@ -128,9 +128,10 @@ public final class Core {
     // ---- orbit layout (pure math, shared by client render + tests) ----
     /** Tools per orbit ring; extra tools go to outer, higher rings. */
     public static final int ORBIT_PER_RING = 8;
-    public static int orbitRing(int index) { return index / ORBIT_PER_RING; }
-    public static int orbitSlotInRing(int index) { return index % ORBIT_PER_RING; }
+    public static int orbitRing(int index) { return Math.max(0, index) / ORBIT_PER_RING; }
+    public static int orbitSlotInRing(int index) { return Math.max(0, index) % ORBIT_PER_RING; }
     public static int orbitRingCount(int total, int ring) {
+        if (total <= 0 || ring < 0) return 0;
         return Math.max(0, Math.min(ORBIT_PER_RING, total - ring * ORBIT_PER_RING));
     }
     /** Ring radius in blocks; outer rings wider so tools never clump. */
@@ -343,7 +344,7 @@ public final class Core {
         }
 
         public int maxHealth() {
-            return Math.min(MAX_HEALTH_CAP, BASE_MAX_HEALTH + vitality * 2);
+            return Math.min(MAX_HEALTH_CAP, BASE_MAX_HEALTH + Math.max(0, vitality) * 2);
         }
         public boolean vitalityAtCap() { return maxHealth() >= MAX_HEALTH_CAP; }
 
@@ -578,7 +579,7 @@ public final class Core {
                 }
             }
             Piece p = add(PieceKind.MATERIAL, false, -1, -1, 0);
-            p.material = material; p.itemId = itemId; p.count = Math.max(1, count);
+            p.material = material; p.itemId = itemId; p.count = Math.max(1, Math.min(999999, count));
             p.tag = wantTag;
             return p;
         }
@@ -681,7 +682,11 @@ public final class Core {
                     // At 53/54 only one cell remains: give a 1-cell piece
                     // instead of a stranded half.
                     Piece p = add(PieceKind.PUZZLE, false, -1, -1, 0);
-                    p.puzzleSize = unlockedCount() >= GRID_CELLS - 1 ? 1 : 2;
+                    // Size by cells still truly unlockable: tray puzzle
+                    // pieces already claim part of the remaining board,
+                    // so 52 unlocked + 1 tray cell grants only 1 more.
+                    int remaining = GRID_CELLS - unlockedCount() - trayPuzzleCells();
+                    p.puzzleSize = remaining >= 2 ? 2 : 1;
                 }
                 case VITALITY -> { if (!vitalityAtCap()) vitality++; }
                 case LOOP_SPEED -> speedBonusPercent += 5;   // 熟能生巧 +5%, stacks
@@ -732,12 +737,22 @@ public final class Core {
             return pouchCanFit(itemId, count, maxStack, "");
         }
         public boolean pouchCanFit(String itemId, int count, int maxStack, String tag) {
+            return pouchCanFit(itemId, count, maxStack, -1, tag);
+        }
+        /**
+         * Durability-aware fit check: merge space only counts slots the
+         * item could actually merge into (same id, tag AND durability,
+         * matching pouchAdd), so the pre-check never promises room the
+         * add then refuses.
+         */
+        public boolean pouchCanFit(String itemId, int count, int maxStack, int durability, String tag) {
             if (itemId == null || itemId.isEmpty() || count <= 0 || maxStack <= 0) return false;
             String want = tag == null ? "" : tag;
             int space = 0;
             for (PouchSlot s : pouch) {
                 if (s.empty()) space += maxStack;
-                else if (s.itemId.equals(itemId) && want.equals(s.tag == null ? "" : s.tag))
+                else if (s.itemId.equals(itemId) && s.durability == durability
+                        && want.equals(s.tag == null ? "" : s.tag))
                     space += Math.max(0, maxStack - s.count);
             }
             return space >= count;
@@ -772,7 +787,7 @@ public final class Core {
                 if (s.empty()) {
                     int put = Math.min(left, maxStack);
                     s.itemId = itemId; s.count = put; s.durability = durability;
-                    s.tag = wantTag; left -= put;
+                    s.tag = wantTag; s.mode = ""; left -= put; // no stale mode inheritance
                 }
             }
             return left;
@@ -823,15 +838,6 @@ public final class Core {
         }
 
         // ---------- Adjacency bonuses ----------
-        private Piece pieceAt(int x, int y) {
-            for (Piece p : pieces) {
-                if (!p.inGrid) continue;
-                for (int[] c : p.cells())
-                    if (p.x + c[0] == x && p.y + c[1] == y) return p;
-            }
-            return null;
-        }
-
         /** Occupancy map built once per adjacency query instead of rescanning. */
         public Map<Long, Piece> occupancyMap() {
             Map<Long, Piece> map = new HashMap<>();
@@ -870,24 +876,6 @@ public final class Core {
                         if (far != null && far.kind == PieceKind.MATERIAL)
                             out.add(far.material);
                     }
-                }
-            }
-            return out;
-        }
-
-        /** Pieces of a kind touching any cell of this piece (4-direction). */
-        private List<Piece> neighboursOfKind(Piece piece, PieceKind kind) {
-            List<Piece> out = new ArrayList<>();
-            if (!piece.inGrid) return out;
-            Map<Long, Piece> occ = occupancyMap();
-            Set<Integer> seen = new HashSet<>();
-            int[][] dirs = {{-1,0},{1,0},{0,-1},{0,1}};
-            for (int[] c : piece.cells()) {
-                int cx = piece.x + c[0], cy = piece.y + c[1];
-                for (int[] dir : dirs) {
-                    Piece n = occ.get(key(cx + dir[0], cy + dir[1]));
-                    if (n != null && n.id != piece.id && n.kind == kind && seen.add(n.id))
-                        out.add(n);
                 }
             }
             return out;
@@ -982,7 +970,7 @@ public final class Core {
         }
 
         /** Killing card heal per sword kill (supplement effect). */
-        public float killHealAmount() { return Math.min(5, killingStacks) * 1.0f; }
+        public float killHealAmount() { return Math.max(0, Math.min(5, killingStacks)) * 1.0f; }
 
         /**
          * A tool triggered: every gear touching it makes the OTHER tools

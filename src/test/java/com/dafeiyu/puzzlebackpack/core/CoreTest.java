@@ -724,4 +724,51 @@ class CoreTest {
         assertEquals(10, d.pendingUpgrades);
         assertEquals(0, d.xp);
     }
+
+    // --- 10000轮第1批审计修复锁定 ---
+    @Test void expansionSizeAccountsTrayPuzzleCells() {
+        BackpackData d = new BackpackData();
+        d.initialized = true;
+        d.setUnlockedMask((1L << 52) - 1); // 52 unlocked
+        Piece tray = new Piece(d.nextPieceId++, PieceKind.PUZZLE);
+        tray.puzzleSize = 1; d.pieces.add(tray);
+        assertTrue(pick(d, UpgradeCard.BACKPACK));
+        Piece granted = d.pieces.get(d.pieces.size() - 1);
+        assertEquals(1, granted.puzzleSize, "52 unlocked + 1 tray cell: only 1 cell truly remains");
+    }
+
+    @Test void materialCreateCountClamped() {
+        BackpackData d = new BackpackData();
+        assertEquals(999999, d.addMaterialCount(Material.COAL, "minecraft:coal", 2000000).count);
+    }
+
+    @Test void pouchCanFitMatchesAddDurability() {
+        BackpackData d = new BackpackData();
+        for (int i = 0; i < 6; i++) {
+            d.pouch[i].itemId = "minecraft:iron_sword";
+            d.pouch[i].count = 1; d.pouch[i].durability = 100 + i;
+        }
+        assertFalse(d.pouchCanFit("minecraft:iron_sword", 1, 64),
+                "pre-check must not promise merge room pouchAdd refuses");
+        assertEquals(1, d.pouchAdd("minecraft:iron_sword", 1, 64, 999));
+        assertTrue(d.pouchCanFit("minecraft:iron_sword", 1, 64, 100, ""));
+    }
+
+    @Test void pouchAddDoesNotInheritStaleMode() {
+        BackpackData d = new BackpackData();
+        d.pouch[0].mode = "DISABLED"; // stale on empty slot
+        d.pouchAdd("minecraft:stone", 1, 64);
+        assertEquals("", d.pouch[0].mode);
+    }
+
+    @Test void corruptNegativeValuesClamped() {
+        BackpackData d = new BackpackData();
+        d.killingStacks = -3;
+        assertEquals(0f, d.killHealAmount());
+        d.vitality = -5;
+        assertEquals(20, d.maxHealth());
+        assertEquals(0, Core.orbitRing(-1));
+        assertEquals(0, Core.orbitSlotInRing(-1));
+        assertEquals(0, Core.orbitRingCount(10, -1));
+    }
 }

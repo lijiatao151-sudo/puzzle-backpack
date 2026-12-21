@@ -99,7 +99,7 @@ public final class DataNbt {
             t.putIntArray("RerollExcluded", cards);
         }
         t.putLong("TickCounter", d.tickCounter);
-        t.putString("BuildingItem", d.buildingItemId);
+        t.putString("BuildingItem", d.buildingItemId == null ? "" : d.buildingItemId);
         putTag(t, "BuildingTag", d.buildingTag);
         t.putInt("BuildingCount", d.buildingCount);
         t.putLong("Kills", d.totalKills);
@@ -110,10 +110,10 @@ public final class DataNbt {
         for (Piece p : d.pieces) {
             CompoundTag pt = new CompoundTag();
             pt.putInt("Id", p.id);
-            pt.putString("Kind", p.kind.name());
-            pt.putString("Tier", p.tier.name());
-            pt.putString("Material", p.material.name());
-            pt.putString("Mode", p.mode.name());
+            pt.putString("Kind", p.kind == null ? "" : p.kind.name());
+            pt.putString("Tier", p.tier == null ? "" : p.tier.name());
+            pt.putString("Material", p.material == null ? "" : p.material.name());
+            pt.putString("Mode", p.mode == null ? "" : p.mode.name());
             pt.putInt("X", p.x); pt.putInt("Y", p.y); pt.putInt("Rot", p.rotation);
             pt.putBoolean("InGrid", p.inGrid);
             pt.putInt("Dur", p.durability); pt.putInt("MaxDur", p.maxDurability);
@@ -131,7 +131,7 @@ public final class DataNbt {
         ListTag pouch = new ListTag();
         for (PouchSlot s : d.pouch) {
             CompoundTag st = new CompoundTag();
-            st.putString("Item", s.itemId);
+            st.putString("Item", s.itemId == null ? "" : s.itemId);
             st.putInt("Count", s.count);
             st.putInt("Dur", s.durability);
             putTag(st, "Tag", s.tag);
@@ -259,8 +259,10 @@ public final class DataNbt {
             p.saturation = Float.isFinite(sat) ? Math.max(0f, Math.min(100f, sat)) : 6.0f;
             p.itemId = pt.getString("Item");
             p.tag = readTag(pt.getString("Tag"), "piece");
-            // Duplicate ids (corrupt/merged saves) get fresh ids so byId stays unambiguous.
-            if (p.id <= 0 || d.byId(p.id) != null) p.id = d.nextPieceId;
+            // Duplicate / out-of-range ids (corrupt saves) get fresh ids
+            // so byId stays unambiguous and nextPieceId can never
+            // overflow past Integer.MAX_VALUE into negative ids.
+            if (p.id <= 0 || p.id > 1000000 || d.byId(p.id) != null) p.id = d.nextPieceId;
             // Pieces that no longer fit after migration go back to the tray.
             if (p.inGrid && !d.canPlace(p, p.x, p.y, p.rotation)) { p.inGrid = false; p.x = -1; p.y = -1; }
             d.pieces.add(p);
@@ -275,7 +277,9 @@ public final class DataNbt {
                     maxStackOf(d.pouch[i].itemId), st.getInt("Count")));
             int dur = st.contains("Dur") ? st.getInt("Dur") : -1;
             d.pouch[i].durability = dur < 0 ? -1 : Math.min(1000000, dur);
-            d.pouch[i].mode = st.getString("Mode");
+            String pouchMode = st.getString("Mode");
+            try { ToolMode.valueOf(pouchMode); d.pouch[i].mode = pouchMode; }
+            catch (Exception e) { d.pouch[i].mode = ""; } // corrupt mode: default, never crash valueOf later
             d.pouch[i].tag = readTag(st.getString("Tag"), "pouch");
             if (d.pouch[i].count <= 0 || d.pouch[i].itemId.isEmpty()) d.pouch[i].clear();
         }

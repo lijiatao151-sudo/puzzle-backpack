@@ -210,4 +210,36 @@ class DataNbtTest {
         assertEquals(0, e.buildingCount);
         assertEquals("", e.buildingItemId);
     }
+
+    // --- 10000轮第1批审计修复锁定 ---
+    @Test void hugePieceIdDoesNotOverflowNextId() {
+        CompoundTag t = new CompoundTag();
+        t.putInt("Version", 3); t.putBoolean("Initialized", true);
+        ListTag pieces = new ListTag();
+        CompoundTag pt = new CompoundTag();
+        pt.putInt("Id", Integer.MAX_VALUE); pt.putString("Kind", "SWORD");
+        pieces.add(pt); t.put("Pieces", pieces);
+        BackpackData d = DataNbt.read(t);
+        assertEquals(1, d.pieces.size());
+        assertTrue(d.pieces.get(0).id > 0 && d.pieces.get(0).id <= 1000000);
+        assertTrue(d.nextPieceId > 0, "nextPieceId must not overflow negative");
+    }
+
+    @Test void corruptPouchModeNormalized() {
+        CompoundTag t = new CompoundTag();
+        t.putInt("Version", 3); t.putBoolean("Initialized", true);
+        ListTag pouch = new ListTag();
+        CompoundTag st = new CompoundTag();
+        st.putString("Item", "minecraft:stone"); st.putInt("Count", 1);
+        st.putString("Mode", "NOPE");
+        pouch.add(st); t.put("Pouch", pouch);
+        assertEquals("", DataNbt.read(t).pouch[0].mode);
+    }
+
+    @Test void writeNullItemIdsDoesNotThrow() {
+        BackpackData d = BackpackData.createStarter(1);
+        d.buildingItemId = null;
+        d.pouch[0].itemId = null; d.pouch[0].count = 1;
+        assertDoesNotThrow(() -> DataNbt.write(d));
+    }
 }
