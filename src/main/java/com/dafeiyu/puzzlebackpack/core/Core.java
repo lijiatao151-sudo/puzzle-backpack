@@ -397,8 +397,20 @@ public final class Core {
             return trayPuzzlePieces().stream().mapToInt(p -> p.puzzleSize).sum();
         }
 
+        /**
+         * Allocate a piece id that no live piece uses. A corrupt save can
+         * leave nextPieceId pointing at an existing id (read clamps it to
+         * 1,000,000 while a piece may already hold that id); handing the
+         * same id out twice would make byId ambiguous until next reload.
+         */
+        public int allocPieceId() {
+            if (nextPieceId < 1) nextPieceId = 1;
+            while (byId(nextPieceId) != null) nextPieceId++;
+            return nextPieceId++;
+        }
+
         private Piece add(PieceKind kind, boolean inGrid, int x, int y, int rot) {
-            Piece p = new Piece(nextPieceId++, kind);
+            Piece p = new Piece(allocPieceId(), kind);
             p.inGrid = inGrid; p.x = x; p.y = y; p.rotation = rot;
             pieces.add(p);
             return p;
@@ -539,7 +551,7 @@ public final class Core {
             Piece p = byId(id);
             if (p == null || p.kind != PieceKind.PUZZLE || p.inGrid || p.puzzleSize < 2) return false;
             p.puzzleSize = 1;
-            Piece extra = new Piece(nextPieceId++, PieceKind.PUZZLE);
+            Piece extra = new Piece(allocPieceId(), PieceKind.PUZZLE);
             extra.puzzleSize = 1;
             pieces.add(pieces.indexOf(p) + 1, extra); // halves stay adjacent
             return true;

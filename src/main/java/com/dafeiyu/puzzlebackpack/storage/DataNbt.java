@@ -142,6 +142,49 @@ public final class DataNbt {
         return t;
     }
 
+    /** Per-string cap in a sync packet, matching the orbit/strike caps. */
+    public static final int SYNC_TAG_MAX_LENGTH = 8192;
+    public static final int SYNC_ITEM_MAX_LENGTH = 256;
+
+    /**
+     * Tag shipped to the owning client. Unlike the persisted tag this
+     * must stay small enough for one custom-payload packet: 512 pieces
+     * each carrying a near-cap item NBT string would exceed the packet
+     * limit and disconnect the client on every sync. Oversized item
+     * NBT degrades to "no tag" in the client mirror only (enchant
+     * glint lost); the persisted tag keeps the original string.
+     * The offer seed never ships: with it a client could predict
+     * future upgrade offers / rerolls.
+     */
+    public static CompoundTag writeForSync(BackpackData d) {
+        CompoundTag t = write(d);
+        t.remove("OfferSeed");
+        degradeSyncString(t, "BuildingItem", SYNC_ITEM_MAX_LENGTH);
+        degradeSyncString(t, "BuildingTag", SYNC_TAG_MAX_LENGTH);
+        for (String key : new String[] {"OfferCards", "RerollExcluded"}) {
+            int[] cards = t.getIntArray(key);
+            if (cards.length > 3)
+                t.putIntArray(key, java.util.Arrays.copyOf(cards, 3));
+        }
+        trimSyncList(t, "Pieces", 512);
+        trimSyncList(t, "Pouch", Core.POUCH_SLOTS);
+        return t;
+    }
+
+    private static void degradeSyncString(CompoundTag t, String key, int max) {
+        if (t.getString(key).length() > max) t.putString(key, "");
+    }
+
+    private static void trimSyncList(CompoundTag t, String key, int max) {
+        ListTag list = t.getList(key, Tag.TAG_COMPOUND);
+        while (list.size() > max) list.remove(list.size() - 1);
+        for (int i = 0; i < list.size(); i++) {
+            CompoundTag entry = list.getCompound(i);
+            degradeSyncString(entry, "Item", SYNC_ITEM_MAX_LENGTH);
+            degradeSyncString(entry, "Tag", SYNC_TAG_MAX_LENGTH);
+        }
+    }
+
     public static BackpackData read(CompoundTag t) {
         BackpackData d = new BackpackData();
         if (t == null || t.isEmpty()) return d;
@@ -199,7 +242,9 @@ public final class DataNbt {
         d.buildingMode = t.getBoolean("BuildingMode");
         d.nextPieceId = Math.max(1, Math.min(1000000, t.getInt("NextPieceId")));
         d.offerSeed = t.getLong("OfferSeed");
-        d.offerCount = Math.max(0, t.getInt("OfferCount"));
+        // Cap well below Integer.MAX_VALUE: choose/reroll increment it,
+        // and an overflow to negative would reshuffle every future offer.
+        d.offerCount = Math.max(0, Math.min(1000000000, t.getInt("OfferCount")));
         d.choicesSinceExpansion = Math.max(0, Math.min(2, t.getInt("Pity")));
         List<UpgradeCard> issued = readCards(t, "OfferCards");
         if (!issued.isEmpty()) {
@@ -209,7 +254,9 @@ public final class DataNbt {
         // Missing in old saves: stays null (no exclusion), as before.
         List<UpgradeCard> excluded = readCards(t, "RerollExcluded");
         d.rerollExcluded = excluded.isEmpty() ? null : excluded;
-        d.tickCounter = Math.max(0, t.getLong("TickCounter"));
+        // Only an hourglass phase (% period): cap so tick++ can never
+        // overflow into negative and stall the refresh forever.
+        d.tickCounter = Math.max(0, Math.min(1000000000000L, t.getLong("TickCounter")));
         d.buildingItemId = t.getString("BuildingItem");
         // Cap by the item's own max stack too (e.g. 16-stack blocks),
         // not just the slot size, matching Core.buildingAdd.
@@ -221,10 +268,19 @@ public final class DataNbt {
         if (d.buildingCount == 0 || d.buildingItemId.isEmpty()) {
             d.buildingCount = 0; d.buildingItemId = ""; d.buildingTag = "";
         }
-        d.totalKills = Math.max(0, t.getLong("Kills"));
-        d.totalBlocks = Math.max(0, t.getLong("Blocks"));
-        d.totalEaten = Math.max(0, t.getLong("Eaten"));
+        d.totalKills = Math.max(0, Math.min(1000000000000L, t.getLong("Kills")));
+        d.totalBlocks = Math.max(0, Math.min(1000000000000L, t.getLong("Blocks")));
+        d.totalEaten = Math.max(0, Math.min(1000000000000L, t.getLong("Eaten")));
 
+        // A Pieces/Pouch key of the wrong NBT type reads back as an
+        // empty list; never let that loss pass silently, because the
+        // next save overwrites whatever was there.
+        if (t.contains("Pieces") && !(t.get("Pieces") instanceof ListTag))
+            System.err.println("[puzzlebackpack] Pieces key has wrong NBT type "
+                    + t.get("Pieces").getType().getName() + ", pieces unreadable");
+        if (t.contains("Pouch") && !(t.get("Pouch") instanceof ListTag))
+            System.err.println("[puzzlebackpack] Pouch key has wrong NBT type "
+                    + t.get("Pouch").getType().getName() + ", pouch unreadable");
         ListTag pieces = t.getList("Pieces", Tag.TAG_COMPOUND);
         if (pieces.size() > 512)
             System.err.println("[puzzlebackpack] Pieces list has " + pieces.size()
@@ -295,6 +351,9 @@ public final class DataNbt {
             try { ToolMode.valueOf(pouchMode); d.pouch[i].mode = pouchMode; }
             catch (Exception e) { d.pouch[i].mode = ""; } // corrupt mode: default, never crash valueOf later
             d.pouch[i].tag = readTag(st.getString("Tag"), "pouch");
+            // No tagged-count clamp here: renamed stackables legitimately
+            // hold a full stack, and unstackables (shulkers) are already
+            // capped to 1 by maxStackOf above.
             if (d.pouch[i].count <= 0 || d.pouch[i].itemId.isEmpty()) d.pouch[i].clear();
         }
         return d;

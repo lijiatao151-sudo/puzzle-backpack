@@ -29,9 +29,10 @@ import java.util.function.Supplier;
 
 public final class ModNetwork {
     private static final String PROTOCOL = "3"; // orbit entries carry item NBT
-    public static final SimpleChannel CHANNEL = NetworkRegistry.newSimpleChannel(
-            new ResourceLocation(PuzzleBackpackMod.MODID, "main"),
-            () -> PROTOCOL, PROTOCOL::equals, PROTOCOL::equals);
+    // Created in register() (common setup), not at class-init: loading
+    // this class for its packet codecs must not touch the network
+    // registry before FML is ready for it.
+    public static SimpleChannel CHANNEL;
 
     private ModNetwork() {}
 
@@ -182,6 +183,10 @@ public final class ModNetwork {
     }
 
     public static void register() {
+        if (CHANNEL != null) return; // common setup runs once; be idempotent
+        CHANNEL = NetworkRegistry.newSimpleChannel(
+                new ResourceLocation(PuzzleBackpackMod.MODID, "main"),
+                () -> PROTOCOL, PROTOCOL::equals, PROTOCOL::equals);
         int id = 0;
         CHANNEL.registerMessage(id++, ActionPacket.class, ActionPacket::encode, ActionPacket::decode,
                 ActionPacket::handle, java.util.Optional.of(NetworkDirection.PLAY_TO_SERVER));
@@ -194,11 +199,9 @@ public final class ModNetwork {
     }
 
     public static void sync(ServerPlayer player) {
-        CompoundTag tag = DataNbt.write(PlayerData.get(player));
-        // Never ship the offer seed: with it a client could predict
-        // future upgrade offers / rerolls. The issued offer itself is
-        // already in the tag, so the client needs nothing else.
-        tag.remove("OfferSeed");
+        // writeForSync strips the offer seed and degrades oversized
+        // item NBT so one sync always fits a single payload packet.
+        CompoundTag tag = DataNbt.writeForSync(PlayerData.get(player));
         CHANNEL.send(PacketDistributor.PLAYER.with(() -> player),
                 new SyncPacket(tag));
         broadcastOrbitIfChanged(player);
@@ -242,6 +245,12 @@ public final class ModNetwork {
         ORBIT_SIGNATURES.remove(player.getUUID());
         CHANNEL.send(PacketDistributor.TRACKING_ENTITY_AND_SELF.with(() -> player),
                 new OrbitPacket(player.getUUID(), List.of()));
+    }
+
+    /** Clear one target's orbit on one watcher who stopped tracking it. */
+    public static void clearOrbitFor(ServerPlayer watcher, UUID target) {
+        CHANNEL.send(PacketDistributor.PLAYER.with(() -> watcher),
+                new OrbitPacket(target, List.of()));
     }
 
     public static void strikeEntity(ServerPlayer player, Piece piece, int entityId) {

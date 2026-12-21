@@ -112,18 +112,44 @@ public class RuntimeEvents {
         }
     }
 
-    /** A watcher who just came into range needs the orbit list once. */
+    /** A watcher who just came into range needs the orbit list once.
+     *  Fake players never enter the system: sendOrbitTo would create
+     *  and persist a starter board inside the fake player's NBT. */
     @SubscribeEvent
     public void onStartTracking(PlayerEvent.StartTracking e) {
-        if (e.getEntity() instanceof ServerPlayer watcher
-                && e.getTarget() instanceof ServerPlayer target) {
+        if (e.getEntity() instanceof ServerPlayer watcher && !fake(watcher)
+                && e.getTarget() instanceof ServerPlayer target && !fake(target)) {
             ModNetwork.sendOrbitTo(watcher, target);
+        }
+    }
+
+    /** A watcher who lost sight of a player drops its orbit list, so
+     *  stale tools never linger on the client until logout. */
+    @SubscribeEvent
+    public void onStopTracking(PlayerEvent.StopTracking e) {
+        if (e.getEntity() instanceof ServerPlayer watcher && !fake(watcher)
+                && e.getTarget() instanceof ServerPlayer target && !fake(target)
+                && !watcher.getUUID().equals(target.getUUID())) {
+            ModNetwork.clearOrbitFor(watcher, target.getUUID());
+        }
+    }
+
+    /** Gamemode flips change what renders (creative/spectator hide the
+     *  HUD and orbit) and the orbit signature would otherwise suppress
+     *  the rebroadcast when the player returns to survival. */
+    @SubscribeEvent
+    public void onChangeGameMode(PlayerEvent.PlayerChangeGameModeEvent e) {
+        if (e.getEntity() instanceof ServerPlayer sp && !fake(sp)) {
+            ModNetwork.forgetOrbitSignature(sp);
+            ServerActions.applyVitality(sp);
+            ServerActions.syncAndSave(sp);
         }
     }
 
     @SubscribeEvent
     public void onClone(PlayerEvent.Clone e) {
-        if (e.getOriginal() instanceof ServerPlayer orig && e.getEntity() instanceof ServerPlayer clone) {
+        if (e.getOriginal() instanceof ServerPlayer orig && !fake(orig)
+                && e.getEntity() instanceof ServerPlayer clone) {
             // Same UUID, new body: mining/drop-routing/sword transients
             // keyed to the old body must not carry over.
             cancelMining(orig);
@@ -134,7 +160,7 @@ public class RuntimeEvents {
 
     @SubscribeEvent
     public void onRespawn(PlayerEvent.PlayerRespawnEvent e) {
-        if (e.getEntity() instanceof ServerPlayer sp) {
+        if (e.getEntity() instanceof ServerPlayer sp && !fake(sp)) {
             cancelMining(sp);
             clearPlayerTransient(sp);
             ModNetwork.forgetOrbitSignature(sp);
@@ -145,7 +171,7 @@ public class RuntimeEvents {
 
     @SubscribeEvent
     public void onDimension(PlayerEvent.PlayerChangedDimensionEvent e) {
-        if (e.getEntity() instanceof ServerPlayer sp) {
+        if (e.getEntity() instanceof ServerPlayer sp && !fake(sp)) {
             cancelMining(sp); // crack stage / target was in the old dimension
             clearPlayerTransient(sp);
             ModNetwork.forgetOrbitSignature(sp);

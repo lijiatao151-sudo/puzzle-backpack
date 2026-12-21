@@ -19,6 +19,21 @@ public final class PlayerData {
 
     private PlayerData() {}
 
+    /**
+     * Fresh offer seed. Never derive it from the player UUID: UUIDs are
+     * public in multiplayer (and known to the owner), so a UUID-derived
+     * seed makes every future upgrade offer predictable even though
+     * the seed itself is stripped from sync packets.
+     */
+    public static long newOfferSeed() {
+        return new java.security.SecureRandom().nextLong();
+    }
+
+    /** Pre-fix saves seeded offers with the UUID's low bits. */
+    public static boolean isPredictableSeed(long seed, UUID playerId) {
+        return playerId != null && seed == playerId.getLeastSignificantBits();
+    }
+
     public static BackpackData get(ServerPlayer player) {
         return CACHE.computeIfAbsent(player.getUUID(), id -> {
             CompoundTag persisted = player.getPersistentData().getCompound(Player.PERSISTED_NBT_TAG);
@@ -32,7 +47,13 @@ public final class PlayerData {
                 d.initialized = true;
             }
             if (!d.initialized) {
-                d = BackpackData.createStarter(player.getUUID().getLeastSignificantBits());
+                d = BackpackData.createStarter(newOfferSeed());
+                save(player, d);
+            } else if (isPredictableSeed(d.offerSeed, player.getUUID())) {
+                // Rotate a legacy UUID-derived seed. The issued offer
+                // snapshot is untouched, so the cards on screen stay;
+                // only future offers become unpredictable.
+                d.offerSeed = newOfferSeed();
                 save(player, d);
             }
             return d;

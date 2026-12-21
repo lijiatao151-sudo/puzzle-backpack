@@ -119,6 +119,17 @@ public final class ServerActions {
     private static final java.util.Map<UUID, Long> LAST_REFUSAL_SYNC =
             new java.util.concurrent.ConcurrentHashMap<>();
 
+    /**
+     * True when {@code now} is inside the rate-limit window after
+     * {@code last}. A regressed clock (dimension whose game time runs
+     * behind the previous one) is never "inside the window": treating
+     * a negative difference as limited would drop every action until
+     * the new dimension's time catches up with the old stamp.
+     */
+    public static boolean rateLimited(Long last, long now, long window) {
+        return last != null && now >= last && now - last < window;
+    }
+
     /** Forget per-player rate-limit state on logout. */
     public static void onLogout(ServerPlayer player) {
         LAST_SYNC_REQUEST.remove(player.getUUID());
@@ -158,7 +169,7 @@ public final class ServerActions {
                 && p.action != ModNetwork.Action.REQUEST_SYNC) {
             long nowR = player.level().getGameTime();
             Long lastR = LAST_REFUSAL_SYNC.get(player.getUUID());
-            if (lastR == null || nowR - lastR >= 10) {
+            if (!rateLimited(lastR, nowR, 10)) {
                 LAST_REFUSAL_SYNC.put(player.getUUID(), nowR);
                 ModNetwork.sync(player);
             }
@@ -170,7 +181,7 @@ public final class ServerActions {
         if (p.action != ModNetwork.Action.REQUEST_SYNC) {
             long now0 = player.level().getGameTime();
             Long last0 = LAST_ACTION.get(player.getUUID());
-            if (last0 != null && now0 - last0 < 1) {
+            if (rateLimited(last0, now0, 1)) {
                 // Dropped, but the client may have predicted it: mark a
                 // correction sync (coalesced, flushed on the player tick).
                 PENDING_CORRECTION.put(player.getUUID(), player.tickCount);
@@ -208,7 +219,7 @@ public final class ServerActions {
                 // Rate-limit sync requests (screen init asks once).
                 long now = player.level().getGameTime();
                 Long last = LAST_SYNC_REQUEST.get(player.getUUID());
-                if (last == null || now - last >= 10) {
+                if (!rateLimited(last, now, 10)) {
                     LAST_SYNC_REQUEST.put(player.getUUID(), now);
                     ModNetwork.sync(player);
                 }
@@ -411,7 +422,7 @@ public final class ServerActions {
                 } catch (Exception ignored) { }
                 if (slot.durability >= 0 && piece.isTool())
                     piece.durability = Math.min(piece.maxDurability, slot.durability);
-                d.nextPieceId++;
+                piece.id = d.allocPieceId(); // never reuse a live id
                 d.pieces.add(piece);
                 if (--slot.count <= 0) slot.clear();
             }

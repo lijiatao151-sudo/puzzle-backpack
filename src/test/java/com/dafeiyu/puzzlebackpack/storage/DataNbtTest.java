@@ -270,4 +270,58 @@ class DataNbtTest {
         assertEquals("", r.pieces.get(4).itemId,
                 "1-cell puzzle (possible split half) stays itemless anti-dupe");
     }
+
+    @Test void syncTagStripsSeedAndDegradesOversizedStrings() {
+        // Batch 5 (4001-5000): one sync must fit one payload packet.
+        BackpackData d = BackpackData.createStarter(424242);
+        d.pieces.get(0).tag = "x".repeat(20000);
+        d.pieces.get(0).itemId = "y".repeat(300);
+        d.buildingItemId = "minecraft:cobblestone";
+        d.buildingTag = "z".repeat(20000);
+        d.buildingCount = 1;
+        d.pouch[0].itemId = "minecraft:gold_ingot";
+        d.pouch[0].count = 3;
+        d.pouch[0].tag = "w".repeat(20000);
+        CompoundTag sync = DataNbt.writeForSync(d);
+        assertFalse(sync.contains("OfferSeed"), "seed never ships");
+        CompoundTag piece0 = sync.getList("Pieces", net.minecraft.nbt.Tag.TAG_COMPOUND).getCompound(0);
+        assertEquals("", piece0.getString("Tag"));
+        assertEquals("", piece0.getString("Item"));
+        assertEquals("", sync.getString("BuildingTag"));
+        assertEquals("minecraft:cobblestone", sync.getString("BuildingItem"));
+        assertEquals("", sync.getList("Pouch", net.minecraft.nbt.Tag.TAG_COMPOUND)
+                .getCompound(0).getString("Tag"));
+        // Persisted tag keeps the originals untouched.
+        CompoundTag saved = DataNbt.write(d);
+        assertEquals(424242, saved.getLong("OfferSeed"));
+        assertEquals(20000, saved.getList("Pieces", net.minecraft.nbt.Tag.TAG_COMPOUND)
+                .getCompound(0).getString("Tag").length());
+    }
+
+    @Test void syncTagTrimsPiecesToReadCap() {
+        BackpackData d = new BackpackData();
+        d.initialized = true;
+        for (int i = 1; i <= 600; i++) d.pieces.add(new Piece(i, PieceKind.MATERIAL));
+        CompoundTag sync = DataNbt.writeForSync(d);
+        assertEquals(512, sync.getList("Pieces", net.minecraft.nbt.Tag.TAG_COMPOUND).size());
+        assertEquals(600, DataNbt.write(d)
+                .getList("Pieces", net.minecraft.nbt.Tag.TAG_COMPOUND).size());
+    }
+
+    @Test void readCapsOfferCountTickAndTotalsBelowOverflow() {
+        CompoundTag t = new CompoundTag();
+        t.putInt("Version", 3);
+        t.putBoolean("Initialized", true);
+        t.putInt("OfferCount", Integer.MAX_VALUE);
+        t.putLong("TickCounter", Long.MAX_VALUE);
+        t.putLong("Kills", Long.MAX_VALUE);
+        t.putLong("Blocks", Long.MAX_VALUE);
+        t.putLong("Eaten", Long.MAX_VALUE);
+        BackpackData d = DataNbt.read(t);
+        assertEquals(1000000000, d.offerCount);
+        assertEquals(1000000000000L, d.tickCounter);
+        assertEquals(1000000000000L, d.totalKills);
+        assertEquals(1000000000000L, d.totalBlocks);
+        assertEquals(1000000000000L, d.totalEaten);
+    }
 }

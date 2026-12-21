@@ -102,6 +102,14 @@ public final class OrbitClient {
         MultiBufferSource.BufferSource buffers = mc.renderBuffers().bufferSource();
         boolean drew = false;
 
+        // Bound client state to players still in this level: entries
+        // for players who left the dimension/server must not pile up
+        // until logout (the server resends on start-tracking/respawn).
+        java.util.Set<UUID> present = new java.util.HashSet<>();
+        for (Player player : mc.level.players()) present.add(player.getUUID());
+        ORBITS.keySet().retainAll(present);
+        KNOWN.retainAll(present);
+
         for (Player player : mc.level.players()) {
             if (player.isSpectator() || player.isCreative() || !player.isAlive()) continue;
             if (player.distanceToSqr(mc.player) > 64 * 64) continue; // distance cull

@@ -77,4 +77,33 @@ class ServerLogicTest {
             assertEquals(bonus, total);
         }
     }
+
+    @Test void rateLimitIgnoresRegressedDimensionClock() {
+        // Batch 5: negative now-last (dimension time behind) must pass.
+        assertFalse(ServerActions.rateLimited(null, 100, 10));
+        assertTrue(ServerActions.rateLimited(100L, 100, 1));
+        assertTrue(ServerActions.rateLimited(100L, 109, 10));
+        assertFalse(ServerActions.rateLimited(100L, 110, 10));
+        assertFalse(ServerActions.rateLimited(100000L, 5, 1));
+        assertFalse(ServerActions.rateLimited(100000L, 5, 10));
+    }
+
+    @Test void allocPieceIdSkipsLiveIds() {
+        BackpackData d = new BackpackData();
+        d.pieces.add(new Piece(1000000, PieceKind.SWORD));
+        d.nextPieceId = 1000000; // corrupt-save clamp collision
+        assertEquals(1000001, d.allocPieceId());
+        d.nextPieceId = -5;
+        assertEquals(1, d.allocPieceId());
+    }
+
+    @Test void offerSeedIsNotUuidDerived() {
+        java.util.UUID id = java.util.UUID.fromString("123e4567-e89b-12d3-a456-426614174000");
+        assertTrue(com.dafeiyu.puzzlebackpack.storage.PlayerData
+                .isPredictableSeed(id.getLeastSignificantBits(), id));
+        assertFalse(com.dafeiyu.puzzlebackpack.storage.PlayerData
+                .isPredictableSeed(12345L, id));
+        assertFalse(com.dafeiyu.puzzlebackpack.storage.PlayerData
+                .isPredictableSeed(id.getLeastSignificantBits(), null));
+    }
 }
