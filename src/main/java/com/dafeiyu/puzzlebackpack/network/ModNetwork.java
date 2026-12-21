@@ -237,6 +237,11 @@ public final class ModNetwork {
     }
 
     public static void sync(ServerPlayer player) {
+        // Issue any pending offer server-side first: the sync strips
+        // the offer seed, so a snapshot-less pending upgrade would make
+        // the client mirror invent a different group (seed 0) whose
+        // clicks the server then rejects forever.
+        PlayerData.get(player).ensureOfferIssued();
         // writeForSync strips the offer seed and degrades oversized
         // item NBT so one sync always fits a single payload packet.
         CompoundTag tag = DataNbt.writeForSync(PlayerData.get(player));

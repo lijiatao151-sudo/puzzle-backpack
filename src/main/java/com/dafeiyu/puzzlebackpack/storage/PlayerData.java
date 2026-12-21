@@ -38,14 +38,22 @@ public final class PlayerData {
         return CACHE.computeIfAbsent(player.getUUID(), id -> {
             CompoundTag persisted = player.getPersistentData().getCompound(Player.PERSISTED_NBT_TAG);
             CompoundTag saved = persisted.getCompound(KEY);
-            BackpackData d = DataNbt.read(saved);
             // Substantive saved data with a lost Initialized flag is
-            // repaired, never overwritten by a starter board.
-            if (!d.initialized && !saved.isEmpty()
-                    && (saved.contains("Pieces") || saved.getInt("Level") > 1
-                        || saved.contains("Pouch"))) {
-                d.initialized = true;
+            // repaired, never overwritten by a starter board. Any of
+            // our own keys counts (a level-1 player whose only progress
+            // is pouch/building/pending state is still substantive);
+            // re-read with the flag set so the starter-cell top-up and
+            // offer issuing inside DataNbt.read also run.
+            if (!saved.getBoolean("Initialized") && !saved.isEmpty()
+                    && (saved.contains("Pieces") || saved.contains("Pouch")
+                        || saved.contains("Version")
+                        || saved.getInt("Level") > 1
+                        || saved.getInt("Pending") > 0
+                        || saved.getInt("BuildingCount") > 0
+                        || saved.getLong("UnlockedMask") != 0)) {
+                saved.putBoolean("Initialized", true);
             }
+            BackpackData d = DataNbt.read(saved);
             if (!d.initialized) {
                 d = BackpackData.createStarter(newOfferSeed());
                 save(player, d);

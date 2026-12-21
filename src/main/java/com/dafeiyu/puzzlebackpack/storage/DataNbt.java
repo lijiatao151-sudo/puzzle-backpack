@@ -30,18 +30,60 @@ public final class DataNbt {
     public static final int TAG_MAX_LENGTH = 32767;
     private DataNbt() {}
 
+    /**
+     * NBT strings are modified UTF-8 with a hard 65535-BYTE limit
+     * (DataOutput.writeUTF): a 32767-char tag of 3-byte characters is
+     * ~98KB encoded and would throw while vanilla writes the whole
+     * player file, not just this key. Char caps alone do not bound it.
+     */
+    public static final int TAG_MAX_BYTES = 65535;
+
+    /** Modified-UTF-8 encoded length, as writeUTF measures it. */
+    static long modifiedUtfBytes(String s) {
+        long n = 0;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            n += (c >= 0x0001 && c <= 0x007F) ? 1 : c > 0x07FF ? 3 : 2;
+        }
+        return n;
+    }
+
     private static void putTag(CompoundTag t, String key, String tag) {
-        if (tag != null && !tag.isEmpty()) t.putString(key, tag); //原文保留,见 TAG_MAX_LENGTH
+        if (tag == null || tag.isEmpty()) return;
+        if (modifiedUtfBytes(tag) > TAG_MAX_BYTES) {
+            // Cannot be persisted at all; dropping this one item tag
+            // beats failing the entire player save. Logged, not silent.
+            System.err.println("[puzzlebackpack] dropping unpersistable tag ("
+                    + modifiedUtfBytes(tag) + " bytes > " + TAG_MAX_BYTES + ")");
+            return;
+        }
+        t.putString(key, tag); //原文保留,见 TAG_MAX_LENGTH
     }
 
     private static String readTag(String tag, String what) {
         if (tag == null || tag.isEmpty()) return "";
-        if (tag.length() > TAG_MAX_LENGTH) {
+        if (tag.length() > TAG_MAX_LENGTH || modifiedUtfBytes(tag) > TAG_MAX_BYTES) {
             System.err.println("[puzzlebackpack] dropping oversized " + what
-                    + " tag (" + tag.length() + " chars > " + TAG_MAX_LENGTH + ")");
+                    + " tag (" + tag.length() + " chars / "
+                    + modifiedUtfBytes(tag) + " bytes)");
             return "";
         }
         return tag;
+    }
+
+    /**
+     * True when the item tag carries block-entity contents (shulker
+     * box etc.): such a stack must never hold more than one in the
+     * building slot, or placing one and keeping the tag duplicates
+     * the contents. A merely renamed stackable block (display name
+     * tag) legitimately stacks to 64. Unparseable tags clamp safe.
+     */
+    static boolean tagHasBlockEntity(String tag) {
+        if (tag == null || tag.isEmpty()) return false;
+        try {
+            return net.minecraft.nbt.TagParser.parseTag(tag)
+                    .contains("BlockEntityTag");
+        } catch (Exception | StackOverflowError e) { return true; }
     }
 
     /** A real item id is far below 256 chars; longer is corrupt and
@@ -302,6 +344,15 @@ public final class DataNbt {
         // Missing in old saves: stays null (no exclusion), as before.
         List<UpgradeCard> excluded = readCards(t, "RerollExcluded");
         d.rerollExcluded = excluded.isEmpty() ? null : excluded;
+        if (d.pendingUpgrades <= 0) {
+            // A snapshot/exclusion with nothing pending is stale (the
+            // last choose clears both in memory): keeping it would
+            // resurrect that old group at the next level-up instead of
+            // issuing a fresh offer for the then-current pool.
+            d.issuedOffer = null;
+            d.issuedOfferCount = -1;
+            d.rerollExcluded = null;
+        }
         // Only an hourglass phase (% period): cap so tick++ can never
         // overflow into negative and stall the refresh forever.
         d.tickCounter = Math.max(0, Math.min(1000000000000L, t.getLong("TickCounter")));
@@ -311,8 +362,11 @@ public final class DataNbt {
         int buildingCap = Math.min(Core.BUILDING_MAX, maxStackOf(d.buildingItemId));
         d.buildingCount = Math.max(0, Math.min(buildingCap, t.getInt("BuildingCount")));
         d.buildingTag = readTag(t.getString("BuildingTag"), "building");
-        // Tagged (e.g. shulker) building items must never stack-duplicate.
-        if (!d.buildingTag.isEmpty() && d.buildingCount > 1) d.buildingCount = 1;
+        // Block-entity (e.g. shulker) building items must never
+        // stack-duplicate their contents; a renamed stackable block
+        // keeps its full stack (clamping it to 1 deleted 63 blocks).
+        if (d.buildingCount > 1 && tagHasBlockEntity(d.buildingTag))
+            d.buildingCount = 1;
         if (d.buildingCount == 0 || d.buildingItemId.isEmpty()) {
             d.buildingCount = 0; d.buildingItemId = ""; d.buildingTag = "";
         }
@@ -416,11 +470,18 @@ public final class DataNbt {
             seenIds.add(p.id);
             // Pieces that no longer fit after migration go back to the tray.
             if (p.inGrid && !d.canPlace(p, p.x, p.y, p.rotation)) { p.inGrid = false; p.x = -1; p.y = -1; }
+            // Tray/stranded pieces have no board position; corrupt
+            // coordinates must not persist/sync forever.
+            if (!p.inGrid) { p.x = -1; p.y = -1; }
             d.pieces.add(p);
             if (p.id >= d.nextPieceId) d.nextPieceId = p.id + 1;
         }
 
         ListTag pouch = t.getList("Pouch", Tag.TAG_COMPOUND);
+        if (pouch.size() > Core.POUCH_SLOTS)
+            System.err.println("[puzzlebackpack] Pouch list has " + pouch.size()
+                    + " entries, dropping " + (pouch.size() - Core.POUCH_SLOTS)
+                    + " past the " + Core.POUCH_SLOTS + "-slot cap");
         for (int i = 0; i < Math.min(pouch.size(), Core.POUCH_SLOTS); i++) {
             CompoundTag st = pouch.getCompound(i);
             d.pouch[i].itemId = capItemId(st.getString("Item"));
@@ -428,6 +489,15 @@ public final class DataNbt {
                     maxStackOf(d.pouch[i].itemId), st.getInt("Count")));
             int dur = st.contains("Dur") ? st.getInt("Dur") : -1;
             d.pouch[i].durability = dur < 0 ? -1 : Math.min(1000000, dur);
+            // A durability on a known non-damageable item is corrupt:
+            // pouchAdd merges only on equal durability, so it would
+            // block stacking with fresh copies of the same item.
+            try {
+                var stack = com.dafeiyu.puzzlebackpack.util.PieceItems
+                        .stackOf(d.pouch[i].itemId, 1);
+                if (!stack.isEmpty() && !stack.isDamageableItem())
+                    d.pouch[i].durability = -1;
+            } catch (Throwable ignored) { } // registries not bootstrapped
             String pouchMode = st.getString("Mode");
             try { ToolMode.valueOf(pouchMode); d.pouch[i].mode = pouchMode; }
             catch (Exception e) { d.pouch[i].mode = ""; } // corrupt mode: default, never crash valueOf later

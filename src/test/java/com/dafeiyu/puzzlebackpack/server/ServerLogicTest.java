@@ -146,4 +146,14 @@ class ServerLogicTest {
         // Soft dirt still gets the 16-tick floor.
         assertEquals(16, Core.miningTotalTicks(0.5f, 2.0f, 1.0f));
     }
+
+    @Test void correctionSyncCoalescesRejectionFloods() {
+        // 自迭代第7批: first rejection syncs now, repeats inside the
+        // window coalesce, respawn tick regression always syncs.
+        assertTrue(ServerActions.correctionDue(null, 100));
+        assertFalse(ServerActions.correctionDue(100, 100));
+        assertFalse(ServerActions.correctionDue(100, 104));
+        assertTrue(ServerActions.correctionDue(100, 105));
+        assertTrue(ServerActions.correctionDue(100000, 3));
+    }
 }

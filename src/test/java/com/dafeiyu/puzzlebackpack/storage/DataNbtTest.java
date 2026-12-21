@@ -125,6 +125,9 @@ class DataNbtTest {
 
     @Test void rerollExcludedRoundTripsAndOldSaveDefaultsEmpty() {
         BackpackData d = BackpackData.createStarter(7);
+        d.pendingUpgrades = 1; // exclusion only exists mid-offer (第7批)
+        d.issuedOffer = java.util.List.of(UpgradeCard.BLADE);
+        d.issuedOfferCount = d.offerCount;
         d.rerollExcluded = java.util.List.of(
                 UpgradeCard.BACKPACK, UpgradeCard.GEAR, UpgradeCard.MIRROR);
         BackpackData e = DataNbt.read(DataNbt.write(d));
@@ -366,6 +369,7 @@ class DataNbtTest {
         int[] huge = new int[1_000_000];
         java.util.Arrays.fill(huge, 999);
         huge[0] = UpgradeCard.BLADE.ordinal();
+        t.putInt("Pending", 1); // snapshot only exists mid-offer (第7批)
         t.putIntArray("OfferCards", huge);
         t.putString("BuildingItem", "minecraft:" + "x".repeat(1000));
         t.putInt("BuildingCount", 5);
@@ -492,5 +496,76 @@ class DataNbtTest {
         assertEquals(e.offerCount, e.issuedOfferCount);
         // And the sync packet now carries the issued group.
         assertTrue(DataNbt.writeForSync(e).contains("OfferCards"));
+    }
+
+    // --- 自迭代第7批: 同步/持久化/多人边界 ---
+    @Test void renamedBuildingStackSurvivesButShulkerClamps() {
+        CompoundTag t = new CompoundTag();
+        t.putInt("Version", 3); t.putBoolean("Initialized", true);
+        t.putString("BuildingItem", "minecraft:cobblestone");
+        t.putInt("BuildingCount", 64);
+        t.putString("BuildingTag", "{display:{Name:'{\"text\":\"x\"}'}}");
+        assertEquals(64, DataNbt.read(t).buildingCount,
+                "renamed stackable blocks must not clamp to 1");
+        t.putString("BuildingItem", "minecraft:shulker_box");
+        t.putString("BuildingTag", "{BlockEntityTag:{Items:[]}}");
+        assertEquals(1, DataNbt.read(t).buildingCount,
+                "block-entity contents must never stack-duplicate");
+        t.putString("BuildingTag", "{not valid snbt");
+        assertEquals(1, DataNbt.read(t).buildingCount,
+                "unparseable tag clamps safe");
+    }
+
+    @Test void tagByteCapRejectsUnpersistableUnicodeTag() {
+        // 30000 CJK chars < 32767 char cap but ~90000 modified-UTF-8
+        // bytes > writeUTF's 65535 limit: persisting it would throw
+        // while vanilla writes the whole player file.
+        BackpackData d = BackpackData.createStarter(1);
+        d.pieces.get(0).tag = "{x:\"" + "\u4e2d".repeat(30000) + "\"}";
+        CompoundTag written = DataNbt.write(d);
+        String stored = written.getList("Pieces", net.minecraft.nbt.Tag.TAG_COMPOUND)
+                .getCompound(0).getString("Tag");
+        assertEquals("", stored, "unpersistable tag dropped at write, logged");
+        // And a hand-crafted save carrying one is refused on read.
+        CompoundTag t = new CompoundTag();
+        t.putInt("Version", 3); t.putBoolean("Initialized", true);
+        ListTag pieces = new ListTag();
+        CompoundTag pt = new CompoundTag();
+        pt.putInt("Id", 1); pt.putString("Kind", "GEAR");
+        pt.putString("Tag", "{x:\"" + "\u4e2d".repeat(30000) + "\"}");
+        pieces.add(pt); t.put("Pieces", pieces);
+        assertEquals("", DataNbt.read(t).pieces.get(0).tag);
+        // A tag under both caps still round-trips.
+        d.pieces.get(0).tag = "{x:\"" + "\u4e2d".repeat(10000) + "\"}";
+        assertEquals(d.pieces.get(0).tag,
+                DataNbt.read(DataNbt.write(d)).pieces.get(0).tag);
+    }
+
+    @Test void staleOfferDroppedWhenNothingPending() {
+        CompoundTag t = DataNbt.write(BackpackData.createStarter(99));
+        t.putInt("Pending", 0);
+        t.putIntArray("OfferCards", new int[]{UpgradeCard.BLADE.ordinal()});
+        t.putIntArray("RerollExcluded", new int[]{UpgradeCard.GEAR.ordinal()});
+        BackpackData d = DataNbt.read(t);
+        assertNull(d.issuedOffer, "stale snapshot must not resurrect at next level");
+        assertNull(d.rerollExcluded);
+        // Level-up then issues a fresh full group.
+        d.addExperienceFromOrb(20);
+        assertNotNull(d.issuedOffer);
+        assertEquals(3, d.issuedOffer.size());
+    }
+
+    @Test void trayPieceCorruptCoordsNormalized() {
+        CompoundTag t = new CompoundTag();
+        t.putInt("Version", 3); t.putBoolean("Initialized", true);
+        ListTag pieces = new ListTag();
+        CompoundTag pt = new CompoundTag();
+        pt.putInt("Id", 1); pt.putString("Kind", "PUZZLE");
+        pt.putString("PuzzleShape", "DOMINO");
+        pt.putBoolean("InGrid", false);
+        pt.putInt("X", 999999); pt.putInt("Y", -999999);
+        pieces.add(pt); t.put("Pieces", pieces);
+        Piece p = DataNbt.read(t).pieces.get(0);
+        assertEquals(-1, p.x); assertEquals(-1, p.y);
     }
 }

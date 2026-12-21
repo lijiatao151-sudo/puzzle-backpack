@@ -121,6 +121,31 @@ public final class ServerActions {
      *  REQUEST_SYNC so packet floods cannot force full-NBT syncs. */
     private static final java.util.Map<UUID, Long> LAST_REFUSAL_SYNC =
             new java.util.concurrent.ConcurrentHashMap<>();
+    /** Tick of the last immediate correction sync (unchanged/rejected
+     *  action): repeats inside the window coalesce into
+     *  PENDING_CORRECTION instead of a full-NBT sync per packet. The
+     *  1-tick action rate limit alone allowed 20 full syncs/second
+     *  from a client spamming rejected actions (menu closed, bad ids). */
+    private static final java.util.Map<UUID, Integer> LAST_CORRECTION =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    public static final int CORRECTION_WINDOW_TICKS = 5;
+
+    /** Pure decision: send a correction now, or coalesce it. A
+     *  regressed tickCount (respawn) always sends now. */
+    public static boolean correctionDue(Integer lastTick, int nowTick) {
+        return lastTick == null || nowTick < lastTick
+                || nowTick - lastTick >= CORRECTION_WINDOW_TICKS;
+    }
+
+    private static void correctionSync(ServerPlayer player) {
+        Integer last = LAST_CORRECTION.get(player.getUUID());
+        if (correctionDue(last, player.tickCount)) {
+            LAST_CORRECTION.put(player.getUUID(), player.tickCount);
+            ModNetwork.sync(player);
+        } else {
+            PENDING_CORRECTION.put(player.getUUID(), player.tickCount);
+        }
+    }
 
     /**
      * True when {@code now} is inside the rate-limit window after
@@ -139,6 +164,7 @@ public final class ServerActions {
         LAST_ACTION.remove(player.getUUID());
         PENDING_CORRECTION.remove(player.getUUID());
         LAST_REFUSAL_SYNC.remove(player.getUUID());
+        LAST_CORRECTION.remove(player.getUUID());
     }
 
     /** Send the coalesced correction sync for rate-limit-dropped actions. */
@@ -149,6 +175,7 @@ public final class ServerActions {
         // age < 0: tickCount reset by respawn -- flush instead of waiting.
         if (age >= 0 && age < 5) return; // still flooding/recent
         PENDING_CORRECTION.remove(player.getUUID());
+        LAST_CORRECTION.put(player.getUUID(), player.tickCount);
         ModNetwork.sync(player);
     }
 
@@ -161,7 +188,7 @@ public final class ServerActions {
             PuzzleBackpackMod.LOGGER.error(
                     "Puzzle backpack action {} from {} failed",
                     p == null ? null : p.action, player.getGameProfile().getName(), t);
-            try { ModNetwork.sync(player); } catch (Throwable ignored) { }
+            try { correctionSync(player); } catch (Throwable ignored) { }
         }
     }
 
@@ -202,7 +229,7 @@ public final class ServerActions {
         };
         if (menuAction && (!(player.containerMenu instanceof BackpackMenu menu)
                 || !menu.stillValid(player))) {
-            ModNetwork.sync(player);
+            correctionSync(player);
             return;
         }
         if (menuAction) migrateTrayItems(player, d);
@@ -210,10 +237,10 @@ public final class ServerActions {
         switch (p.action) {
             case OPEN_BACKPACK -> {
                 if (player.containerMenu instanceof BackpackMenu) {
-                    ModNetwork.sync(player);
+                    correctionSync(player);
                 } else if (player.containerMenu != player.inventoryMenu) {
                     // Another container is open: refuse to stomp it.
-                    ModNetwork.sync(player);
+                    correctionSync(player);
                 } else {
                     openBackpack(player);
                 }
@@ -282,8 +309,10 @@ public final class ServerActions {
                         player.getZ(), sound, SoundSource.PLAYERS, 0.6f, 1.0f);
         }
         // Always sync (client correction), only persist real changes.
+        // Repeated rejections coalesce (correctionSync): a flood of
+        // bad actions must not force a full-NBT sync per packet.
         if (changed) syncAndSave(player);
-        else ModNetwork.sync(player);
+        else correctionSync(player);
     }
 
     /**
@@ -437,6 +466,12 @@ public final class ServerActions {
             // No source item / unknown id: keep the piece rather than
             // silently deleting it (invisible stranded, retried later).
             if (stack.isEmpty()) continue;
+            // A stranded material stack can hold up to 999999: dropping
+            // it as one oversized stack (pouch full) risks vanilla
+            // clamping/splitting it on entity save, and chunking it
+            // would spawn thousands of drop entities. Keep the piece
+            // stranded until pouch space frees up instead.
+            if (count > stack.getMaxStackSize()) continue;
             if (left.isTool() && stack.isDamageableItem())
                 stack.setDamageValue(Math.max(0, stack.getMaxDamage() - left.durability));
             routeStack(player, stack); // pouch first, overflow at feet
