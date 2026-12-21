@@ -425,7 +425,8 @@ public final class Core {
             d.offerSeed = seed;
             d.unlockStarterShape();
             Piece sword = d.add(PieceKind.SWORD, true, 2, 1, 0); sword.itemId = "minecraft:wooden_sword";
-            d.add(PieceKind.GEAR, true, 3, 1, 0); // between sword (left) and pickaxe (right)
+            Piece gear = d.add(PieceKind.GEAR, true, 3, 1, 0); // between sword (left) and pickaxe (right)
+            gear.itemId = "puzzlebackpack:gear"; // Alt back to pouch needs a source item
             Piece pick = d.add(PieceKind.PICKAXE, true, 4, 1, 0); pick.itemId = "minecraft:wooden_pickaxe";
             Piece axe = d.add(PieceKind.AXE, true, 2, 2, 3); axe.itemId = "minecraft:wooden_axe";
             Piece bread = d.add(PieceKind.FOOD, true, 4, 2, 0);
@@ -687,14 +688,19 @@ public final class Core {
                     // so 52 unlocked + 1 tray cell grants only 1 more.
                     int remaining = GRID_CELLS - unlockedCount() - trayPuzzleCells();
                     p.puzzleSize = remaining >= 2 ? 2 : 1;
+                    // Source item so Alt-recycle works on a full board
+                    // (pieceToPouch refuses pieces with no itemId).
+                    p.itemId = "puzzlebackpack:puzzle_piece";
                 }
                 case VITALITY -> { if (!vitalityAtCap()) vitality++; }
                 case LOOP_SPEED -> speedBonusPercent += 5;   // 熟能生巧 +5%, stacks
                 case LOOP_SPEED_8 -> speedBonusPercent += 8; // rarer +8% version
-                case MIRROR -> add(PieceKind.MIRROR, false, -1, -1, 0);
-                case GEAR -> add(PieceKind.GEAR, false, -1, -1, 0);
-                case HOURGLASS -> add(PieceKind.HOURGLASS, false, -1, -1, 0);
-                case KILLING -> killingStacks++;
+                case MIRROR -> add(PieceKind.MIRROR, false, -1, -1, 0).itemId = "puzzlebackpack:mirror_shard";
+                case GEAR -> add(PieceKind.GEAR, false, -1, -1, 0).itemId = "puzzlebackpack:gear";
+                case HOURGLASS -> add(PieceKind.HOURGLASS, false, -1, -1, 0).itemId = "puzzlebackpack:hourglass";
+                // Clamp like FRUGAL/VITALITY: a stale issued offer at
+                // 5 stacks must not push past the card's stated cap.
+                case KILLING -> killingStacks = Math.min(5, killingStacks + 1);
                 case REPAIR -> { for (Piece p : pieces) if (p.isTool()) p.durability = p.maxDurability; }
                 case BLADE -> bladeBonus += 2;
                 case MINER -> minerBonus += 1;
@@ -978,12 +984,18 @@ public final class Core {
          * (perpetual gear: neighbouring tools reduce each other).
          */
         public void onToolTriggered(Piece tool) {
+            // Only a working tool triggers: disabled / broken / non-tool
+            // pieces never cut neighbours or reset their own cooldown
+            // (same out-of-the-loop rule the hourglass applies).
+            if (tool == null || !tool.isTool() || tool.mode == ToolMode.DISABLED
+                    || tool.broken()) return;
             tool.cooldown = effectiveCooldown(tool);
             Set<Integer> cut = new HashSet<>();
             for (Piece gear : sideGears(tool))
                 for (Piece other : sideTools(gear)) cut.add(other.id);
             for (Piece p : pieces)
-                if (p.id != tool.id && cut.contains(p.id))
+                if (p.id != tool.id && cut.contains(p.id)
+                        && p.mode != ToolMode.DISABLED && !p.broken())
                     p.cooldown = Math.max(0, p.cooldown - 40);
         }
 

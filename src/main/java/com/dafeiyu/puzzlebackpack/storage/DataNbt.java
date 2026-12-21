@@ -258,6 +258,20 @@ public final class DataNbt {
             float sat = pt.contains("Saturation") ? pt.getFloat("Saturation") : 6.0f;
             p.saturation = Float.isFinite(sat) ? Math.max(0f, Math.min(100f, sat)) : 6.0f;
             p.itemId = pt.getString("Item");
+            // Card/starter pieces from older saves have no source item,
+            // which made Alt back-to-pouch refuse them forever. Fill
+            // the canonical item for the mod's own piece kinds (a
+            // 1-cell puzzle piece stays empty: it may be a split half,
+            // and recycling it would duplicate puzzle pieces).
+            if (p.itemId.isEmpty()) {
+                p.itemId = switch (p.kind) {
+                    case GEAR -> "puzzlebackpack:gear";
+                    case HOURGLASS -> "puzzlebackpack:hourglass";
+                    case MIRROR -> "puzzlebackpack:mirror_shard";
+                    case PUZZLE -> p.puzzleSize >= 2 ? "puzzlebackpack:puzzle_piece" : "";
+                    default -> "";
+                };
+            }
             p.tag = readTag(pt.getString("Tag"), "piece");
             // Duplicate / out-of-range ids (corrupt saves) get fresh ids
             // so byId stays unambiguous and nextPieceId can never

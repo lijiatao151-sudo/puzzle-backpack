@@ -242,4 +242,32 @@ class DataNbtTest {
         d.pouch[0].itemId = null; d.pouch[0].count = 1;
         assertDoesNotThrow(() -> DataNbt.write(d));
     }
+
+    @Test void legacyCardPiecesGetSourceItemOnRead() {
+        // Older saves: card/starter gear/hourglass/mirror/puzzle pieces
+        // have no Item, which made Alt back-to-pouch refuse them.
+        BackpackData d = new BackpackData();
+        d.initialized = true;
+        String[][] kinds = {{"GEAR", "puzzlebackpack:gear"},
+                {"HOURGLASS", "puzzlebackpack:hourglass"},
+                {"MIRROR", "puzzlebackpack:mirror_shard"}};
+        int id = 1;
+        for (String[] k : kinds) {
+            Piece p = new Piece(id++, PieceKind.valueOf(k[0]));
+            p.itemId = "";
+            d.pieces.add(p);
+        }
+        Piece puzzle2 = new Piece(id++, PieceKind.PUZZLE);
+        puzzle2.puzzleSize = 2; puzzle2.itemId = "";
+        d.pieces.add(puzzle2);
+        Piece puzzle1 = new Piece(id, PieceKind.PUZZLE);
+        puzzle1.puzzleSize = 1; puzzle1.itemId = "";
+        d.pieces.add(puzzle1);
+        BackpackData r = DataNbt.read(DataNbt.write(d));
+        for (int i = 0; i < kinds.length; i++)
+            assertEquals(kinds[i][1], r.pieces.get(i).itemId);
+        assertEquals("puzzlebackpack:puzzle_piece", r.pieces.get(3).itemId);
+        assertEquals("", r.pieces.get(4).itemId,
+                "1-cell puzzle (possible split half) stays itemless anti-dupe");
+    }
 }

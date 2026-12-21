@@ -771,4 +771,68 @@ class CoreTest {
         assertEquals(0, Core.orbitSlotInRing(-1));
         assertEquals(0, Core.orbitRingCount(10, -1));
     }
+
+    @Test void cardGrantedPiecesRecordSourceItem() {
+        // Alt back-to-pouch refuses pieces with no itemId, so every
+        // card-granted piece (and the starter gear) must record one.
+        BackpackData d = BackpackData.createStarter(3);
+        d.level = 10;
+        assertTrue(d.pieces.stream().filter(p -> p.kind == PieceKind.GEAR)
+                .allMatch(p -> p.itemId.equals("puzzlebackpack:gear")));
+        assertTrue(pick(d, UpgradeCard.GEAR));
+        assertTrue(pick(d, UpgradeCard.HOURGLASS));
+        assertTrue(pick(d, UpgradeCard.MIRROR));
+        assertTrue(pick(d, UpgradeCard.BACKPACK));
+        assertTrue(d.pieces.stream().filter(p -> p.kind == PieceKind.HOURGLASS)
+                .allMatch(p -> p.itemId.equals("puzzlebackpack:hourglass")));
+        assertTrue(d.pieces.stream().filter(p -> p.kind == PieceKind.MIRROR)
+                .allMatch(p -> p.itemId.equals("puzzlebackpack:mirror_shard")));
+        assertTrue(d.trayPuzzlePieces().stream()
+                .allMatch(p -> p.itemId.equals("puzzlebackpack:puzzle_piece")));
+    }
+
+    @Test void killingStacksClampAtFiveOnStaleOffer() {
+        BackpackData d = new BackpackData();
+        d.level = 10; d.killingStacks = 5; d.pendingUpgrades = 1;
+        d.issuedOffer = new java.util.ArrayList<>(List.of(UpgradeCard.KILLING));
+        d.issuedOfferCount = d.offerCount;
+        assertTrue(d.chooseUpgrade(UpgradeCard.KILLING));
+        assertEquals(5, d.killingStacks, "stale offer must not pass the stated 5-stack cap");
+    }
+
+    @Test void gearCutSkipsDisabledBrokenAndBadTriggers() {
+        BackpackData d = new BackpackData();
+        d.setUnlockedMask((1L << 54) - 1);
+        Piece sword = new Piece(1, PieceKind.SWORD); sword.inGrid = true; sword.x = 2; sword.y = 2;
+        Piece gear = new Piece(2, PieceKind.GEAR); gear.inGrid = true; gear.x = 3; gear.y = 2;
+        Piece pick = new Piece(3, PieceKind.PICKAXE); pick.inGrid = true; pick.x = 4; pick.y = 2;
+        pick.maxDurability = pick.durability = 59;
+        d.pieces.addAll(List.of(sword, gear, pick));
+        pick.mode = ToolMode.DISABLED; pick.cooldown = 100;
+        d.onToolTriggered(sword);
+        assertEquals(100, pick.cooldown, "gear must not cut a disabled tool");
+        pick.mode = ToolMode.AUTO; pick.durability = 0; pick.cooldown = 100;
+        d.onToolTriggered(sword);
+        assertEquals(100, pick.cooldown, "gear must not cut a broken tool");
+        pick.durability = 59; pick.cooldown = 100;
+        sword.mode = ToolMode.DISABLED; sword.cooldown = 7;
+        d.onToolTriggered(sword);
+        assertEquals(100, pick.cooldown, "disabled trigger cuts nobody");
+        assertEquals(7, sword.cooldown, "disabled trigger does not reset own cooldown");
+        sword.mode = ToolMode.AUTO;
+        d.onToolTriggered(sword);
+        assertEquals(60, pick.cooldown, "working trigger still cuts -40");
+    }
+
+    @Test void cardWeightsAndRaritiesMatchDesignTable() {
+        assertEquals(13, UpgradeCard.values().length);
+        assertEquals(640, java.util.Arrays.stream(UpgradeCard.values())
+                .mapToInt(c -> c.weight).sum());
+        assertEquals(Rarity.EPIC, UpgradeCard.HOURGLASS.rarity);
+        assertEquals(15, UpgradeCard.HOURGLASS.weight);
+        assertEquals(Rarity.COMMON, UpgradeCard.LOOP_SPEED.rarity);
+        assertEquals(100, UpgradeCard.LOOP_SPEED.weight);
+        assertEquals(Rarity.RARE, UpgradeCard.LOOP_SPEED_8.rarity);
+        assertEquals(25, UpgradeCard.LOOP_SPEED_8.weight);
+    }
 }
