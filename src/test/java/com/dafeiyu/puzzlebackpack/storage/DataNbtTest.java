@@ -20,7 +20,7 @@ class DataNbtTest {
         assertEquals(12, e.xp);
         assertEquals(2, e.pendingUpgrades);
         assertEquals(18, e.speedBonusPercent);
-        assertEquals(15, e.unlockedCount());
+        assertEquals(9, e.unlockedCount());
         assertEquals(5, e.pouchCount("minecraft:gold_ingot"));
         assertEquals(32, e.buildingCount);
         assertEquals(d.pieces.size(), e.pieces.size());
@@ -213,6 +213,13 @@ class DataNbtTest {
         assertNull(DataNbt.read(old).rerollExcluded);
     }
 
+    private static int swordIndex(CompoundTag t) {
+        ListTag list = t.getList("Pieces", net.minecraft.nbt.Tag.TAG_COMPOUND);
+        for (int i = 0; i < list.size(); i++)
+            if ("SWORD".equals(list.getCompound(i).getString("Kind"))) return i;
+        throw new AssertionError("no sword");
+    }
+
     @Test void longTagsSurviveUpToCap() {
         BackpackData d = BackpackData.createStarter(7);
         String bigTag = "{x:\"" + "a".repeat(20000) + "\"}"; // >8192, <32767
@@ -231,9 +238,9 @@ class DataNbtTest {
         sword.tag = hugeTag;
         CompoundTag written = DataNbt.write(d);
         String stored = written.getList("Pieces", net.minecraft.nbt.Tag.TAG_COMPOUND)
-                .getCompound(0).getString("Tag");
+                .getCompound(swordIndex(written)).getString("Tag");
         assertEquals(hugeTag, stored, "write preserves over-cap tag verbatim");
-        Piece readHuge = DataNbt.read(written).pieces.get(0);
+        Piece readHuge = DataNbt.read(written).gridPieces().stream().filter(pc -> pc.kind == PieceKind.SWORD).findFirst().orElseThrow();
         assertEquals("", readHuge.tag, "over-cap tag refused on read");
     }
 
@@ -679,5 +686,69 @@ class DataNbtTest {
             assertEquals(d.pouchCount("minecraft:gold_ingot"),
                     e.pouchCount("minecraft:gold_ingot"));
         }
+    }
+
+    // --- 0.12.4: new backpacks start at 9/54; old saves keep their cells ---
+
+    private static long legacy15Mask() {
+        BackpackData old = new BackpackData();
+        old.unlockLegacyStarterShape();
+        return old.unlockedMask();
+    }
+
+    @Test void newBackpackStartsAt9AndSurvivesSaveLoad() {
+        BackpackData d = BackpackData.createStarter(11);
+        assertEquals(9, d.unlockedCount());
+        BackpackData e = DataNbt.read(DataNbt.write(d));
+        assertEquals(9, e.unlockedCount());
+        assertEquals(d.unlockedMask(), e.unlockedMask());
+        for (Piece pc : e.gridPieces())
+            for (int[] c : pc.cells())
+                assertTrue(e.isUnlocked(pc.x + c[0], pc.y + c[1]));
+    }
+
+    @Test void oldSaveWith15StarterCellsKeepsAll15() {
+        CompoundTag t = DataNbt.write(BackpackData.createStarter(12));
+        t.putLong("UnlockedMask", legacy15Mask());
+        BackpackData e = DataNbt.read(t);
+        assertEquals(15, e.unlockedCount(), "old 15-cell save is not cut back to 9");
+        assertEquals(legacy15Mask(), e.unlockedMask());
+        // and stays 15 after the next save
+        assertEquals(15, DataNbt.read(DataNbt.write(e)).unlockedCount());
+    }
+
+    @Test void oldSaveExpandedBeyond15KeepsEveryCell() {
+        CompoundTag t = DataNbt.write(BackpackData.createStarter(13));
+        long mask = legacy15Mask() | (1L << 0) | (1L << 8) | (1L << 53) | (1L << (5 * 9 + 4));
+        t.putLong("UnlockedMask", mask);
+        BackpackData e = DataNbt.read(t);
+        assertEquals(mask, e.unlockedMask());
+        assertEquals(19, e.unlockedCount());
+    }
+
+    @Test void oldSaveBetween9And15IsNeitherRaisedNorCut() {
+        CompoundTag t = DataNbt.write(BackpackData.createStarter(14));
+        long mask = legacy15Mask() & ~(1L << (1 * 9 + 2)) & ~(1L << (3 * 9 + 2));
+        t.putLong("UnlockedMask", mask);
+        BackpackData e = DataNbt.read(t);
+        assertEquals(13, e.unlockedCount());
+        assertEquals(mask, e.unlockedMask());
+    }
+
+    @Test void oldInitializedSaveWithoutUnlockDataKeepsLegacy15() {
+        CompoundTag t = new CompoundTag();
+        t.putInt("Version", 3);
+        t.putBoolean("Initialized", true);
+        t.putInt("Level", 2);
+        BackpackData e = DataNbt.read(t);
+        assertEquals(Core.LEGACY_START_UNLOCKED, e.unlockedCount());
+        assertEquals(legacy15Mask(), e.unlockedMask());
+    }
+
+    @Test void corruptMaskBelow9IsToppedUpTo9Only() {
+        CompoundTag t = DataNbt.write(BackpackData.createStarter(15));
+        t.putLong("UnlockedMask", 0L);
+        BackpackData e = DataNbt.read(t);
+        assertEquals(9, e.unlockedCount());
     }
 }
