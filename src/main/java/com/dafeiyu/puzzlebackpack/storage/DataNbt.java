@@ -316,7 +316,9 @@ public final class DataNbt {
         } else if (t.contains("Capacity")) {
             d.unlockFirstCells(t.getInt("Capacity"));
         } else if (d.initialized) {
-            d.unlockStarterShape();
+            // Initialized save without any unlock data: written by an
+            // older version, so restore the old 15-cell starter block.
+            d.unlockLegacyStarterShape();
         }
         if (d.initialized && d.unlockedCount() < Core.START_UNLOCKED) {
             // Corrupt/legacy mask: top up to exactly the starter count
