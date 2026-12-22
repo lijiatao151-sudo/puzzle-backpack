@@ -61,7 +61,8 @@ public final class Core {
         // color = bright bar/outline; textColor = darker variant that
         // stays readable on the light upgrade card (batch 4 contrast).
         COMMON(0xFF9A9A9A, 0xFF555555), UNCOMMON(0xFF4CAF50, 0xFF1B5E20),
-        RARE(0xFF3D7BD6, 0xFF1E5AA8), EPIC(0xFF9B59D0, 0xFF7B2CBF);
+        RARE(0xFF3D7BD6, 0xFF1E5AA8), EPIC(0xFF9B59D0, 0xFF7B2CBF),
+        MYTHIC(0xFFE060C0, 0xFFB0308F); // 神话: pink card in the video
         public final int color;
         public final int textColor;
         Rarity(int color, int textColor) { this.color = color; this.textColor = textColor; }
@@ -105,8 +106,12 @@ public final class Core {
      * Weight = relative draw weight (supplement design).
      */
     public enum UpgradeCard {
-        BACKPACK(Rarity.UNCOMMON, 70),      // 背包扩展: varied puzzle shapes into tray (4-6 cells)
-        LOOP_SPEED(Rarity.COMMON, 100),     // 熟能生巧 +5%
+        // 背包扩展: varied puzzle shapes into tray (4-6 cells). 优良 as in
+        // 0.12.3: the video shows this card as 优良 for 2 cells and 神话 for
+        // 6 cells, and rarity here is fixed per card, so 神话 stays defined
+        // but is not bound to 背包扩展.
+        BACKPACK(Rarity.UNCOMMON, 70),
+        LOOP_SPEED(Rarity.EPIC, 100),     // 熟能生巧 +5%
         LOOP_SPEED_8(Rarity.RARE, 25),      // 熟能生巧 +8% (rarer)
         VITALITY(Rarity.RARE, 40),          // 血上限 +2, cap 60, chance-based
         GEAR(Rarity.UNCOMMON, 60),          // 永动齿轮 piece
@@ -521,7 +526,14 @@ public final class Core {
     }
 
     public static final int GRID_W = 9, GRID_H = 6, GRID_CELLS = GRID_W * GRID_H; // 54
-    public static final int START_UNLOCKED = 15;
+    /** New backpacks start with the video's centred 3x3 block (9/54). */
+    public static final int START_UNLOCKED = 9;
+    /**
+     * Starter count of saves written before 0.12.4. Loading never takes
+     * unlocked cells away, and an old save that stored no unlock data at
+     * all still gets the old 15-cell starter block.
+     */
+    public static final int LEGACY_START_UNLOCKED = 15;
     public static final int POUCH_SLOTS = 8; // 4x2 (user-set, was 6)
     public static final int BUILDING_MAX = 64;
     public static final int BASE_MAX_HEALTH = 20;
@@ -940,8 +952,16 @@ public final class Core {
 
         private void syncStageMirror() { stage = stageFromLegacyCapacity(unlockedCount()); }
 
-        /** Starter shape: centred 5x3 block, 15 cells. */
+        /** Starter shape (0.12.4): centred 3x3 block, 9 cells (video 9/54). */
         public void unlockStarterShape() {
+            Arrays.fill(unlocked, false);
+            for (int y = 1; y <= 3; y++)
+                for (int x = 3; x <= 5; x++) unlocked[y * GRID_W + x] = true;
+            syncStageMirror();
+        }
+
+        /** Pre-0.12.4 starter shape: centred 5x3 block, 15 cells. */
+        public void unlockLegacyStarterShape() {
             Arrays.fill(unlocked, false);
             for (int y = 1; y <= 3; y++)
                 for (int x = 2; x <= 6; x++) unlocked[y * GRID_W + x] = true;
@@ -1085,34 +1105,29 @@ public final class Core {
         }
 
         /**
-         * Starter layout in the centred 5x3 unlocked block (x 2..6, y 1..3),
-         * occupying 12 of 15 cells so the player can rearrange. The wooden
-         * shovel and starter materials start in the pouch (tray holds
-         * puzzle pieces only); the puzzle tray starts empty (video).
+         * Starter layout in the centred 3x3 unlocked block (x 3..5, y 1..3),
+         * matching the video's opening 9/54 board. The starter gear and
+         * bread x2 no longer fit in the grid, so they wait in the pouch
+         * with the wooden shovel and starter materials (tray holds puzzle
+         * pieces only); the puzzle tray starts empty (video).
          * <pre>
-         *   y=1: sword gear  pick  pick  pick
-         *   y=2: sword axe   bread pick  .
-         *   y=3: axe   axe   bread .     .
+         *   y=1: pick  pick  pick
+         *   y=2: axe   pick  sword
+         *   y=3: axe   axe   sword
          * </pre>
-         * The gear is sandwiched left/right between sword and pickaxe, so
-         * either tool triggering cuts the other's cooldown from the start.
-         * The 3 free cells (6,2)(5,3)(6,3) form the shovel's L-tromino
-         * (rotation 1 at (5,2)), so the pouch shovel drags straight in.
          */
         public static BackpackData createStarter(long seed) {
             BackpackData d = new BackpackData();
             d.initialized = true;
             d.offerSeed = seed;
             d.unlockStarterShape();
-            Piece sword = d.add(PieceKind.SWORD, true, 2, 1, 0); sword.itemId = "minecraft:wooden_sword";
-            Piece gear = d.add(PieceKind.GEAR, true, 3, 1, 0); // between sword (left) and pickaxe (right)
-            gear.itemId = "puzzlebackpack:gear"; // Alt back to pouch needs a source item
-            Piece pick = d.add(PieceKind.PICKAXE, true, 4, 1, 0); pick.itemId = "minecraft:wooden_pickaxe";
-            Piece axe = d.add(PieceKind.AXE, true, 2, 2, 3); axe.itemId = "minecraft:wooden_axe";
-            Piece bread = d.add(PieceKind.FOOD, true, 4, 2, 0);
-            bread.itemId = "minecraft:bread";
-            Piece bread2 = d.add(PieceKind.FOOD, true, 4, 3, 0);
-            bread2.itemId = "minecraft:bread";
+            Piece pick = d.add(PieceKind.PICKAXE, true, 3, 1, 0); pick.itemId = "minecraft:wooden_pickaxe";
+            Piece axe = d.add(PieceKind.AXE, true, 3, 2, 0); axe.itemId = "minecraft:wooden_axe";
+            Piece sword = d.add(PieceKind.SWORD, true, 5, 2, 0); sword.itemId = "minecraft:wooden_sword";
+            // Starter gifts (supplement design) moved to the pouch: the
+            // 3x3 starter block is exactly filled by the three tools.
+            d.pouchAdd("puzzlebackpack:gear", 1, 1);
+            d.pouchAdd("minecraft:bread", 2, 64);
             // Shovel + starter materials wait in the POUCH (tray is
             // puzzle-only); drag them from the pouch into the grid.
             d.pouchAdd("minecraft:wooden_shovel", 1, 1, ToolTier.WOOD.durability);
