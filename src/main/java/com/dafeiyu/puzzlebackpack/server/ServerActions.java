@@ -6,6 +6,7 @@ import com.dafeiyu.puzzlebackpack.core.Core.*;
 import com.dafeiyu.puzzlebackpack.menu.BackpackMenu;
 import com.dafeiyu.puzzlebackpack.network.ModNetwork;
 import com.dafeiyu.puzzlebackpack.network.ModNetwork.ActionPacket;
+import com.dafeiyu.puzzlebackpack.storage.DataNbt;
 import com.dafeiyu.puzzlebackpack.storage.PlayerData;
 import com.dafeiyu.puzzlebackpack.util.PieceItems;
 import net.minecraft.network.chat.Component;
@@ -273,7 +274,10 @@ public final class ServerActions {
                 // synced: skip the duplicate full sync (seq-gap
                 // resyncs arrive >10 ticks after the last sync in
                 // practice and still go through).
-                if (now - ModNetwork.lastSyncTick(player) < 10) return;
+                long sinceSync = now - ModNetwork.lastSyncTick(player);
+                // sinceSync < 0: dimension gameTime went backwards;
+                // that must not swallow resyncs forever.
+                if (sinceSync >= 0 && sinceSync < 10) return;
                 if (!rateLimited(last, now, 10)) {
                     LAST_SYNC_REQUEST.put(player.getUUID(), now);
                     ModNetwork.sync(player);
@@ -329,7 +333,7 @@ public final class ServerActions {
             case POUCH_CLICK -> changed = pouchClick(player, d, p.a, p.b != 0);
             case POUCH_TO_GRID -> changed = pouchToGrid(player, d, p.a, p.b, p.c, p.d);
             case POUCH_DROP -> changed = pouchDrop(player, d, p.a, p.b != 0);
-            case SORT_POUCH -> changed = d.sortPouch();
+            case SORT_POUCH -> changed = d.sortPouch(DataNbt::maxStackOf);
             case COLLECT_ALL -> {
                 // Non-tool, non-puzzle grid pieces back to the pouch
                 // (100条#26); tools and puzzle pieces stay put.
@@ -361,7 +365,16 @@ public final class ServerActions {
         // Always sync (client correction), only persist real changes.
         // Repeated rejections coalesce (correctionSync): a flood of
         // bad actions must not force a full-NBT sync per packet.
-        if (changed) syncAndSave(player);
+        if (changed) {
+            // Irreversible actions (card chosen, gold spent, items
+            // dropped into the world) persist immediately: with the
+            // 2s debounce a crash could roll the backpack back while
+            // the world side already saved (dupe/loss window).
+            switch (p.action) {
+                case CHOOSE_UPGRADE, REROLL, POUCH_DROP -> syncAndSaveNow(player);
+                default -> syncAndSave(player);
+            }
+        }
         else correctionSync(player);
     }
 

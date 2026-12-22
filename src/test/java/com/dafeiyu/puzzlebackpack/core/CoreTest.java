@@ -535,13 +535,13 @@ class CoreTest {
         }
     }
 
-    @Test void pityCounterNeverExceedsTwo() {
+    @Test void pityCounterCappedAtConfigMax() {
         BackpackData d = BackpackData.createStarter(1);
         d.unlockFirstCells(54); // expansion unavailable: offers never contain it
         for (int i = 0; i < 5; i++) {
             d.pendingUpgrades = 1;
             assertTrue(d.chooseUpgrade(d.upgradeChoices().get(0)));
-            assertTrue(d.choicesSinceExpansion <= 2);
+            assertTrue(d.choicesSinceExpansion <= 20); // config pity max (0.12.3)
         }
     }
 
@@ -1836,6 +1836,25 @@ class CoreTest {
         assertEquals(64, d.pouch[1].count);
         assertEquals(6, d.pouch[2].count);
         assertFalse(d.sortPouch(), "already sorted: no change");
+    }
+
+    @Test void sortPouchRespectsMaxStack() {
+        // 0.12.3: merging past maxStack (sword x2, egg x32) made
+        // read-back clamp delete the overflow on relog.
+        BackpackData d = BackpackData.createStarter(3);
+        for (var s : d.pouch) s.clear();
+        d.pouchAdd("minecraft:wooden_sword", 1, 1);
+        d.pouchAdd("minecraft:wooden_sword", 1, 1);
+        d.pouchAdd("minecraft:egg", 16, 16);
+        d.pouchAdd("minecraft:egg", 16, 16);
+        d.sortPouch(id -> id.endsWith("sword") ? 1 : 16);
+        int swords = 0, eggs = 0;
+        for (var s : d.pouch) {
+            if (s.itemId.endsWith("sword")) { swords++; assertEquals(1, s.count); }
+            if (s.itemId.endsWith("egg")) { eggs++; assertEquals(16, s.count); }
+        }
+        assertEquals(2, swords);
+        assertEquals(2, eggs);
     }
 
     @Test void displayDamageForPouchStacks() {

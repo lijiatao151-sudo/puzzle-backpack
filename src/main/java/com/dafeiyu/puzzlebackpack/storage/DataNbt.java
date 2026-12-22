@@ -93,7 +93,7 @@ public final class DataNbt {
     }
 
     /** Item max stack via the registry; 64 when unavailable (tests/corrupt id). */
-    private static int maxStackOf(String itemId) {
+    public static int maxStackOf(String itemId) {
         try {
             int max = com.dafeiyu.puzzlebackpack.util.PieceItems
                     .stackOf(itemId, 1).getMaxStackSize();
@@ -101,8 +101,29 @@ public final class DataNbt {
         } catch (Throwable e) { return 64; } // registries not bootstrapped (tests)
     }
 
+    /** Card names, not ordinals: inserting/reordering enum values
+     *  must not silently turn a saved offer into other cards. */
+    private static ListTag cardNames(List<UpgradeCard> cards) {
+        ListTag list = new ListTag();
+        for (UpgradeCard c : cards)
+            if (c != null) list.add(net.minecraft.nbt.StringTag.valueOf(c.name()));
+        return list;
+    }
+
     private static List<UpgradeCard> readCards(CompoundTag t, String key) {
         List<UpgradeCard> cards = new ArrayList<>();
+        String nameKey = key.equals("OfferCards")
+                ? "OfferCardNames" : "RerollExcludedNames";
+        if (t.contains(nameKey)) {
+            ListTag names = t.getList(nameKey, net.minecraft.nbt.Tag.TAG_STRING);
+            for (int i = 0; i < Math.min(names.size(), 256); i++) {
+                try {
+                    UpgradeCard c = UpgradeCard.valueOf(names.getString(i));
+                    if (!cards.contains(c) && cards.size() < 3) cards.add(c);
+                } catch (IllegalArgumentException ignored) { }
+            }
+            return cards;
+        }
         if (!t.contains(key)) return cards;
         int[] raw = t.getIntArray(key);
         // Corrupt saves can carry millions of ordinals; only the first
@@ -136,27 +157,24 @@ public final class DataNbt {
         t.putInt("Killing", d.killingStacks);
         t.putInt("Magnet", d.magnetStacks);
         t.putInt("RerollCost", d.rerollGoldCost);
-        t.putInt("Pity", d.pityThreshold);
+        t.putInt("PityThreshold", d.pityThreshold);
         t.putInt("Swift", d.swiftStacks);
         t.putInt("TargetMask", d.autoTargetMask);
         t.putBoolean("BuildingMode", d.buildingMode);
         t.putInt("NextPieceId", d.nextPieceId);
         t.putLong("OfferSeed", d.offerSeed);
         t.putInt("OfferCount", d.offerCount);
-        t.putInt("Pity", d.choicesSinceExpansion);
+        t.putInt("ChoicesSinceExpansion", d.choicesSinceExpansion);
+        t.putInt("Pity", d.choicesSinceExpansion); // legacy readers
         if (d.issuedOffer != null && d.issuedOfferCount == d.offerCount) {
-            int[] cards = d.issuedOffer.stream().filter(java.util.Objects::nonNull)
-                    .mapToInt(Enum::ordinal).toArray();
-            t.putIntArray("OfferCards", cards);
+            t.put("OfferCardNames", cardNames(d.issuedOffer));
         }
         // Persist the reroll exclusion too: if the save/sync happens
         // before the next offer is issued, the excluded group must not
         // come straight back after relog. Old saves lack the key and
         // read back as no exclusion.
         if (d.rerollExcluded != null && !d.rerollExcluded.isEmpty()) {
-            int[] cards = d.rerollExcluded.stream().filter(java.util.Objects::nonNull)
-                    .mapToInt(Enum::ordinal).toArray();
-            t.putIntArray("RerollExcluded", cards);
+            t.put("RerollExcludedNames", cardNames(d.rerollExcluded));
         }
         t.putLong("TickCounter", d.tickCounter);
         t.putString("BuildingItem", d.buildingItemId == null ? "" : d.buildingItemId);
@@ -234,10 +252,9 @@ public final class DataNbt {
     public static CompoundTag writeForSync(BackpackData d) {
         CompoundTag t = write(d);
         t.remove("OfferSeed");
-        for (String key : new String[] {"OfferCards", "RerollExcluded"}) {
-            int[] cards = t.getIntArray(key);
-            if (cards.length > 3)
-                t.putIntArray(key, java.util.Arrays.copyOf(cards, 3));
+        for (String key : new String[] {"OfferCardNames", "RerollExcludedNames"}) {
+            ListTag cards = t.getList(key, Tag.TAG_STRING);
+            while (cards.size() > 3) cards.remove(cards.size() - 1);
         }
         trimSyncList(t, "Pieces", 512);
         trimSyncList(t, "Pouch", Core.POUCH_SLOTS);
@@ -328,8 +345,8 @@ public final class DataNbt {
         d.magnetStacks = Math.max(0, Math.min(5, t.getInt("Magnet")));
         d.rerollGoldCost = t.contains("RerollCost")
                 ? Math.max(0, Math.min(64, t.getInt("RerollCost"))) : 2;
-        d.pityThreshold = t.contains("Pity")
-                ? Math.max(1, Math.min(20, t.getInt("Pity"))) : 2;
+        d.pityThreshold = t.contains("PityThreshold")
+                ? Math.max(1, Math.min(20, t.getInt("PityThreshold"))) : 2;
         d.swiftStacks = Math.max(0, Math.min(5, t.getInt("Swift")));
         int rawMask = t.contains("TargetMask") ? t.getInt("TargetMask") : Core.DEFAULT_TARGET_MASK;
         // Corrupt all-bits mask must not enable attacking players.
@@ -345,7 +362,12 @@ public final class DataNbt {
         // Cap well below Integer.MAX_VALUE: choose/reroll increment it,
         // and an overflow to negative would reshuffle every future offer.
         d.offerCount = Math.max(0, Math.min(1000000000, t.getInt("OfferCount")));
-        d.choicesSinceExpansion = Math.max(0, Math.min(2, t.getInt("Pity")));
+        // Cap 20 (config max), not 2: pityThreshold > 2 could never
+        // trigger when choices clamped at 2 (0.12.3 audit).
+        d.choicesSinceExpansion = Math.max(0, Math.min(20,
+                t.contains("ChoicesSinceExpansion")
+                        ? t.getInt("ChoicesSinceExpansion")
+                        : t.getInt("Pity")));
         List<UpgradeCard> issued = readCards(t, "OfferCards");
         if (!issued.isEmpty()) {
             d.issuedOffer = issued;

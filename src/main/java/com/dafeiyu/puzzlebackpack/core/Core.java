@@ -1428,7 +1428,7 @@ public final class Core {
         /** Track the pity counter for the offer being left behind. */
         private void noteOfferLeft(List<UpgradeCard> offer) {
             if (offer != null && offer.contains(UpgradeCard.BACKPACK)) choicesSinceExpansion = 0;
-            else choicesSinceExpansion = Math.min(2, choicesSinceExpansion + 1);
+            else choicesSinceExpansion = Math.min(20, choicesSinceExpansion + 1);
         }
 
         /**
@@ -1732,16 +1732,23 @@ public final class Core {
         /** One-click pouch tidy (100条#24): merge identical stacks
          *  (same id/tag/durability/mode, cap 64) and sort by item id
          *  then count desc. Returns true when anything moved. */
-        public boolean sortPouch() {
+        public boolean sortPouch() { return sortPouch(id -> 64); }
+
+        /** maxStackOf: per-item stack cap from the registry layer;
+         *  merging past it (swords to 2, eggs to 32) made read-back
+         *  clamp delete the overflow on relog (0.12.3 audit). */
+        public boolean sortPouch(java.util.function.Function<String, Integer> maxStackOf) {
             java.util.List<PouchSlot> items = new java.util.ArrayList<>();
             for (PouchSlot s : pouch) {
                 if (s.empty()) continue;
+                int cap = Math.max(1, Math.min(64,
+                        maxStackOf.apply(s.itemId)));
                 PouchSlot found = null;
                 for (PouchSlot it : items)
                     if (it.itemId.equals(s.itemId) && it.durability == s.durability
                             && java.util.Objects.equals(it.tag, s.tag)
                             && java.util.Objects.equals(it.mode, s.mode)
-                            && it.count < 64) { found = it; break; }
+                            && it.count < cap) { found = it; break; }
                 if (found == null) {
                     PouchSlot copy = new PouchSlot();
                     copy.itemId = s.itemId; copy.count = s.count;
@@ -1749,7 +1756,7 @@ public final class Core {
                     copy.mode = s.mode;
                     items.add(copy);
                 } else {
-                    int put = Math.min(64 - found.count, s.count);
+                    int put = Math.min(cap - found.count, s.count);
                     found.count += put;
                     if (put < s.count) {
                         PouchSlot copy = new PouchSlot();

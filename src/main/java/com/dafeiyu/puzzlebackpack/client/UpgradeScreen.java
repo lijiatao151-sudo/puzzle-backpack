@@ -143,7 +143,7 @@ public class UpgradeScreen extends Screen {
         // Pity / pending note stays a small line above the cards.
         boolean expansionAvailable = d.unlockedCount() + d.trayPuzzleCells()
                 < com.dafeiyu.puzzlebackpack.core.Core.GRID_CELLS;
-        boolean pityReady = d.choicesSinceExpansion >= 2 && expansionAvailable;
+        boolean pityReady = d.choicesSinceExpansion >= d.pityThreshold && expansionAvailable;
         Component subtitle = pityReady && d.pendingUpgrades > 1
                 ? Component.translatable("screen.puzzlebackpack.pity_ready_pending", d.pendingUpgrades)
                 : pityReady ? Component.translatable("screen.puzzlebackpack.pity_ready")
@@ -200,7 +200,7 @@ public class UpgradeScreen extends Screen {
         // Shortage shown on the bar itself, not only in the tooltip
         // (100条#42): how much gold is missing and where it lives.
         Component reroll = gold >= d.rerollGoldCost
-                ? Component.literal("\u00d72 ").append(
+                ? Component.literal("\u00d7" + d.rerollGoldCost + " ").append(
                         Component.translatable("screen.puzzlebackpack.reroll"))
                 : Component.translatable(
                         "screen.puzzlebackpack.reroll_need", d.rerollGoldCost - gold);
@@ -466,7 +466,7 @@ public class UpgradeScreen extends Screen {
         }
         int rw = UiLayout.UP_REROLL_W, rx = width / 2 - rw / 2, ry = y + UiLayout.UP_REROLL_Y;
         if (mx >= rx && mx < rx + rw && my >= ry && my < ry + UiLayout.UP_REROLL_H) {
-            if (d.pouchCount("minecraft:gold_ingot") < 2) return true;
+            if (d.pouchCount("minecraft:gold_ingot") < d.rerollGoldCost) return true;
             ModNetwork.sendAction(new ActionPacket(Action.REROLL));
             choiceSent = true;
             choiceSentAtMs = System.currentTimeMillis();

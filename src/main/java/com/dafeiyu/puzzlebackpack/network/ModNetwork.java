@@ -346,6 +346,12 @@ public final class ModNetwork {
     /** Clear a leaving player's orbit on all nearby clients. */
     public static void clearOrbit(ServerPlayer player) {
         ORBIT_SIGNATURES.remove(player.getUUID());
+        // Per-player sync tables must not accumulate forever on a
+        // long-running server (0.12.3 audit). Client resets its
+        // lastSeq on disconnect, so seq restarting at 1 is safe.
+        SYNC_SEQ.remove(player.getUUID());
+        LAST_SYNC_TICK.remove(player.getUUID());
+        PENDING_SYNC.remove(player.getUUID());
         CHANNEL.send(PacketDistributor.TRACKING_ENTITY_AND_SELF.with(() -> player),
                 new OrbitPacket(player.getUUID(), List.of()));
     }

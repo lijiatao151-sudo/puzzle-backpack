@@ -88,7 +88,7 @@ class DataNbtTest {
         assertEquals(5, d.killingStacks);
         assertEquals(Core.DEFAULT_TARGET_MASK, d.autoTargetMask,
                 "corrupt all-bits mask falls back to safe default (player off)");
-        assertEquals(2, d.choicesSinceExpansion);
+        assertEquals(20, d.choicesSinceExpansion); // clamped to config pity max
         assertEquals(0, d.tickCounter);
         assertEquals(0, d.totalKills);
     }
@@ -172,6 +172,30 @@ class DataNbtTest {
         BackpackData e = DataNbt.read(noMask);
         assertEquals(Core.DEFAULT_TARGET_MASK, e.autoTargetMask);
         assertTrue((e.autoTargetMask & Core.TARGET_PET) != 0, "missing mask defaults pet on");
+    }
+
+    @Test void pityKeysAndCardNamesRoundTrip() {
+        // 0.12.3: Pity key collision made pityThreshold read back as
+        // choicesSinceExpansion; cards stored by name, not ordinal.
+        BackpackData d = BackpackData.createStarter(7);
+        d.pityThreshold = 5;
+        d.choicesSinceExpansion = 3;
+        d.pendingUpgrades = 1;
+        d.issuedOffer = java.util.List.of(UpgradeCard.BLADE, UpgradeCard.MAGNET);
+        d.issuedOfferCount = d.offerCount;
+        CompoundTag t = DataNbt.write(d);
+        assertTrue(t.contains("OfferCardNames"));
+        BackpackData e = DataNbt.read(t);
+        assertEquals(5, e.pityThreshold);
+        assertEquals(3, e.choicesSinceExpansion);
+        assertEquals(d.issuedOffer, e.issuedOffer);
+        // Legacy ordinal array still readable.
+        CompoundTag legacy = DataNbt.write(d);
+        legacy.remove("OfferCardNames");
+        legacy.putIntArray("OfferCards",
+                new int[]{UpgradeCard.BLADE.ordinal()});
+        assertEquals(java.util.List.of(UpgradeCard.BLADE),
+                DataNbt.read(legacy).issuedOffer);
     }
 
     @Test void rerollExcludedRoundTripsAndOldSaveDefaultsEmpty() {
@@ -546,7 +570,7 @@ class DataNbtTest {
         assertEquals(3, e.issuedOffer.size());
         assertEquals(e.offerCount, e.issuedOfferCount);
         // And the sync packet now carries the issued group.
-        assertTrue(DataNbt.writeForSync(e).contains("OfferCards"));
+        assertTrue(DataNbt.writeForSync(e).contains("OfferCardNames"));
     }
 
     // --- 自迭代第7批: 同步/持久化/多人边界 ---

@@ -350,16 +350,17 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
             }
             if (p.cooldown > 0) {
                 g.fill(bx + 1, by + 1, bx + bw - 1, by + bh - 1, 0x55000000);
-                String secs = String.format(java.util.Locale.ROOT,
-                        "%.1f", p.cooldown / 20.0f);
+                String secs = tenths(p.cooldown);
                 g.drawString(font, secs, bx + bw - font.width(secs) - 1,
-                        by + 1, 0xFFFFD54F, true);
+                        by + bh - 12, 0xFFFFD54F, true);
             }
         }
         if (p.kind == PieceKind.MATERIAL && p.count > 1) {
             // Counts run to 999999: shrink into the cell instead of
             // painting over neighbouring pieces.
-            String n = "x" + p.count;
+            String n = p.count >= 1000000 ? "x" + (p.count / 100000) / 10.0 + "M"
+                    : p.count >= 10000 ? "x" + (p.count / 1000) + "k"
+                    : "x" + p.count;
             int tw = font.width(n), maxW = UiLayout.CELL - 2;
             if (tw <= maxW) {
                 g.drawString(font, n, bx + bw - tw - 1, by + bh - 9, 0xFFFFFFFF, true);
@@ -376,15 +377,15 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
 
     private void drawRightPanel(GuiGraphics g, int x, int y, BackpackData d) {
         int rx = x + UiLayout.RIGHT_X;
-        g.drawString(font, "x", x + UiLayout.PANEL_W - 9, y + 2,
+        g.drawString(font, "x", x + UiLayout.PANEL_W - 8, y + 2,
                 UiLayout.TEXT_DIM, false); // close button (100条#33)
         // pouch 4x2 (8 slots)
         drawFit(g, Component.translatable("screen.puzzlebackpack.pouch"),
-                rx + 8, y + 6, 40, UiLayout.TEXT);
+                rx + 8, y + 6, 28, UiLayout.TEXT);
         // Sort / collect-all mini buttons (100条#24/#26).
-        drawMiniButton(g, rx + 44, y + 4,
+        drawMiniButton(g, rx + 38, y + 4,
                 Component.translatable("screen.puzzlebackpack.sort"));
-        drawMiniButton(g, rx + 66, y + 4,
+        drawMiniButton(g, rx + 60, y + 4,
                 Component.translatable("screen.puzzlebackpack.collect"));
         for (int i = 0; i < Core.POUCH_SLOTS; i++) {
             int sx = x + UiLayout.POUCH_X + (i % 4) * 18;
@@ -424,21 +425,19 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
         trayPage = Math.max(0, Math.min(pages - 1, trayPage));
         // Tray title big like the frame ("puzzle x1"), page at right.
         drawScaled(g, Component.translatable("screen.puzzlebackpack.tray", tray.size()),
-                rx + 8, y + UiLayout.TRAY_PANEL_Y + 3, 1.3f, 52, UiLayout.TEXT);
+                rx + 8, y + UiLayout.TRAY_PANEL_Y + 3, 1.3f, 40, UiLayout.TEXT);
         String pageText = (trayPage + 1) + "/" + pages;
         drawFit(g, Component.literal(pageText),
                 rx + UiLayout.RIGHT_W - 8 - Math.min(24, font.width(pageText)),
                 y + UiLayout.TRAY_PANEL_Y + 4, 24, UiLayout.TEXT);
         // Page arrows + dots (100条#22), not just the wheel.
         if (pages > 1) {
-            g.drawString(font, "<", rx + 52, y + UiLayout.TRAY_PANEL_Y + 4,
+            g.drawString(font, "<", rx + 50, y + UiLayout.TRAY_PANEL_Y + 4,
                     trayPage > 0 ? UiLayout.TEXT : UiLayout.TEXT_DIM, false);
-            g.drawString(font, ">", rx + 58, y + UiLayout.TRAY_PANEL_Y + 4,
+            g.drawString(font, ">", rx + 57, y + UiLayout.TRAY_PANEL_Y + 4,
                     trayPage < pages - 1 ? UiLayout.TEXT : UiLayout.TEXT_DIM, false);
-            for (int i = 0; i < Math.min(pages, 8); i++)
-                g.fill(rx + 66 + i * 4, y + UiLayout.TRAY_PANEL_Y + 7,
-                        rx + 68 + i * 4, y + UiLayout.TRAY_PANEL_Y + 9,
-                        i == trayPage ? 0xFF35B6D9 : 0xFF888888);
+            // Page dots removed: 8 dots ran past the 88px panel and
+            // over the page counter; arrows + counter suffice.
         }
         for (int i = 0; i < UiLayout.TRAY_PER_PAGE; i++) {
             int idx = trayPage * UiLayout.TRAY_PER_PAGE + i;
@@ -494,12 +493,23 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
             Component label = Component.translatable("screen.puzzlebackpack.target." + TARGET_KEYS[i]);
             drawFitCentered(g, label, bx + UiLayout.TARGET_BTN_W / 2, by + 3,
                     UiLayout.TARGET_BTN_W - 2, UiLayout.TEXT_LIGHT);
+            // On/off must not be colour-only: filled vs hollow box.
+            int mx2 = bx + UiLayout.TARGET_BTN_W - 6;
+            if (on) g.fill(mx2, by + 2, mx2 + 4, by + 6, 0xFFB6FFB6);
+            else {
+                g.fill(mx2, by + 2, mx2 + 4, by + 3, 0xFFAAAAAA);
+                g.fill(mx2, by + 5, mx2 + 4, by + 6, 0xFFAAAAAA);
+                g.fill(mx2, by + 2, mx2 + 1, by + 6, 0xFFAAAAAA);
+                g.fill(mx2 + 3, by + 2, mx2 + 4, by + 6, 0xFFAAAAAA);
+            }
         }
         // All / none in the empty third slot of row 2 (100条#36).
         int[] pos = targetButtonPos(5);
         int bx = x + pos[0], by = y + pos[1];
         g.fill(bx, by, bx + UiLayout.TARGET_BTN_W, by + UiLayout.TARGET_BTN_H,
                 UiLayout.TARGET_OFF);
+        g.fill(bx + 12, by + 1, bx + 13, by + UiLayout.TARGET_BTN_H - 1,
+                UiLayout.PANEL_DARK);
         drawFitCentered(g, Component.translatable("screen.puzzlebackpack.target.all"),
                 bx + 6, by + 3, 12, UiLayout.TEXT_LIGHT);
         drawFitCentered(g, Component.translatable("screen.puzzlebackpack.target.none"),
@@ -861,11 +871,11 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
         // sort / collect mini buttons in the pouch header
         if (button == 0 && my >= topPos + 4 && my < topPos + 15) {
             int rx = leftPos + UiLayout.RIGHT_X;
-            if (mx >= rx + 44 && mx < rx + 64) {
+            if (mx >= rx + 38 && mx < rx + 58) {
                 ModNetwork.sendAction(new ActionPacket(Action.SORT_POUCH));
                 return true;
             }
-            if (mx >= rx + 66 && mx < rx + 86) {
+            if (mx >= rx + 60 && mx < rx + 80) {
                 ModNetwork.sendAction(new ActionPacket(Action.COLLECT_ALL));
                 return true;
             }

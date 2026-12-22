@@ -86,6 +86,16 @@ public class BackpackMenu extends AbstractContainerMenu {
 
     public CraftingContainer craftSlots() { return craftSlots; }
 
+    /** Vanilla menus exclude the result slot from double-click
+     *  PICKUP_ALL collection; without this the result could be
+     *  collected onto the cursor without consuming ingredients
+     *  (dupe, 0.12.3 audit). */
+    @Override
+    public boolean canTakeItemForPickAll(ItemStack stack, Slot slot) {
+        return slot.container != resultSlots
+                && super.canTakeItemForPickAll(stack, slot);
+    }
+
     @Override
     public void slotsChanged(Container container) {
         Level level = player.level();

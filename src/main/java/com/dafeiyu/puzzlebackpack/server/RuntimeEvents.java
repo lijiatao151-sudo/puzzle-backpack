@@ -1132,7 +1132,7 @@ public class RuntimeEvents {
         // scanning a permanent list (0.12.1 round2).
         if (time % 20 == 0 && !lastBreak.isEmpty())
             lastBreak.removeIf(lb -> lb.dimension.equals(sp.level().dimension())
-                    && time - lb.tick > 100);
+                    && time - lb.tick > 10);
         boolean dirty = false;
         // Sleeping pauses digging, eating and the sword -- including
         // swings already in flight, which whiff instead of landing
@@ -1164,10 +1164,11 @@ public class RuntimeEvents {
                     it -> !it.hasPickUpDelay()
                             && (it.getOwner() == null
                                 || it.getOwner().equals(sp.getUUID())))) {
-                if (++pulled > 64) break;
                 double dx = tx - item.getX(), dy = ty - item.getY(),
                         dz = tz - item.getZ();
                 double lenSqr = dx * dx + dy * dy + dz * dz;
+                if (lenSqr > radius * radius) continue; // box corners
+                if (++pulled > 64) break;
                 if (lenSqr > 0.25) {
                     double f = 0.35 / Math.sqrt(lenSqr);
                     item.setDeltaMovement(dx * f, dy * f, dz * f);
@@ -1188,6 +1189,7 @@ public class RuntimeEvents {
             // skipped outright so it does not block targets for the
             // other swords.
             java.util.List<LivingEntity> targets = null;
+            boolean swung = false;
             java.util.Set<Integer> blockedTargets = new java.util.HashSet<>();
             for (Piece sword : d.readyAutoSwords()) {
                 boolean swinging = false;
@@ -1215,11 +1217,16 @@ public class RuntimeEvents {
                     // animates and the client sets the cooldown
                     // locally; the hit landing syncs. Was a full
                     // sync+save per swing start (0.12.1 perf).
-                    beginStrike(sp, d, sword, target, false);
+                    swung |= beginStrike(sp, d, sword, target, false);
                     blockedTargets.add(target.getId());
                     break;
                 }
             }
+            // Targets exist but every swing failed (invulnerable
+            // window / already swinging): back off like the empty
+            // scan instead of re-scanning + LOS every 2 ticks.
+            if (!swung && targets != null && !targets.isEmpty())
+                nextTargetScanTick.put(sp.getUUID(), time + 6);
         }
 
         // Auto-eat food placed in the grid only (pouch food is never eaten,
@@ -1687,7 +1694,7 @@ public class RuntimeEvents {
         long now = sl.getGameTime();
         if (lastBreak.size() > 64)
             lastBreak.removeIf(lb -> lb.dimension.equals(sl.dimension())
-                    && now - lb.tick > 100);
+                    && now - lb.tick > 10);
         // A drop with an owner is never a block drop (block drops have
         // no owner; player.drop sets one). Allowing owner == breaker
         // re-pouched items the breaker had just thrown away next to
