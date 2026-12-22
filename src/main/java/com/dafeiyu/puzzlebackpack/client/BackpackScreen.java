@@ -195,8 +195,10 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
         drawGrid(g, x, y, d);
         drawRightPanel(g, x, y, d);
 
-        Component hint = Component.translatable("screen.puzzlebackpack.hint",
-                ClientSetup.KEY_ROTATE.getTranslatedKeyMessage().getString());
+        Component hint = lockedCellUnderMouse((int) lastMouseX, (int) lastMouseY)
+                ? Component.translatable("screen.puzzlebackpack.hint_locked")
+                : Component.translatable("screen.puzzlebackpack.hint",
+                        ClientSetup.KEY_ROTATE.getTranslatedKeyMessage().getString());
         drawFitCentered(g, hint, x + UiLayout.LEFT_W / 2, y + UiLayout.HINT_Y,
                 UiLayout.LEFT_W - 8, UiLayout.TEXT);
         if (d.pendingUpgrades > 0) {
@@ -616,21 +618,19 @@ public class BackpackScreen extends AbstractContainerScreen<BackpackMenu> {
                         mouseX, mouseY);
             } else if (pouchTooltip(g, mx, my, mouseX, mouseY)) {
                 // pouch / building / target hover handled inside
-            } else if (lockedCellTooltip(g, mx, my, mouseX, mouseY)) {
-                // locked grid cell explains how to unlock
+            } else if (lockedCellUnderMouse(mx, my)) {
+                // locked grid cell: explained in the bottom hint line
+                // instead of a tooltip that covered the grid
             } else {
                 renderTooltip(g, mouseX, mouseY);
             }
         }
     }
 
-    /** Hovering a locked cell says how it unlocks. */
-    private boolean lockedCellTooltip(GuiGraphics g, int mx, int my, int dx, int dy) {
+    /** Hovering a locked cell says how it unlocks (bottom hint line). */
+    private boolean lockedCellUnderMouse(int mx, int my) {
         int[] cell = gridCellAt(mx, my);
-        if (cell == null || data().isUnlocked(cell[0], cell[1])) return false;
-        g.renderComponentTooltip(font, wrapTooltip(List.of(
-                Component.translatable("screen.puzzlebackpack.hint_locked"))), dx, dy);
-        return true;
+        return cell != null && !data().isUnlocked(cell[0], cell[1]);
     }
 
     /**

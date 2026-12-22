@@ -133,6 +133,7 @@ public final class UiLayout {
             case UNCOMMON -> 0xFF14301C;
             case RARE -> 0xFF12283F;
             case EPIC -> 0xFF2E1A47;
+            case MYTHIC -> 0xFF45143A;
         };
     }
 
@@ -143,6 +144,7 @@ public final class UiLayout {
             case UNCOMMON -> 0xFF0A1A0F;
             case RARE -> 0xFF0A1626;
             case EPIC -> 0xFF170B2B;
+            case MYTHIC -> 0xFF24081E;
         };
     }
 
@@ -153,6 +155,7 @@ public final class UiLayout {
             case UNCOMMON -> 0xFF4CAF50;
             case RARE -> 0xFF3D7BD6;
             case EPIC -> 0xFFB07FE0;
+            case MYTHIC -> 0xFFF08AD0;
         };
     }
 
@@ -163,6 +166,7 @@ public final class UiLayout {
             case UNCOMMON -> 0xFF7BE382;
             case RARE -> 0xFF6FB1FF;
             case EPIC -> 0xFFC99AFF;
+            case MYTHIC -> 0xFFFFA6E2;
         };
     }
 
@@ -173,6 +177,7 @@ public final class UiLayout {
             case UNCOMMON -> 0xFF8FE388;
             case RARE -> 0xFF8FC1FF;
             case EPIC -> 0xFFD3A6FF;
+            case MYTHIC -> 0xFFFFA6E2;
         };
     }
 

@@ -126,6 +126,11 @@ public final class ClientSetup {
                 (gui, g, partial, screenW, screenH) -> {
                     Minecraft mc = Minecraft.getInstance();
                     if (mc.player == null || mc.player.isCreative() || mc.player.isSpectator()) return;
+                    // The HUD is drawn before screens: with the backpack or
+                    // upgrade screen open, the bottom-right cooldown panel
+                    // peeked out beside the window. Hide the puzzle HUD
+                    // while any screen is open.
+                    if (mc.screen != null) return;
                     BackpackData d = ClientData.get();
                     if (!d.initialized) return;
 
@@ -387,9 +392,112 @@ public final class ClientSetup {
         return false;
     }
 
+    /**
+     * Vanilla tutorial toasts ("Move with W, A, S and D") are drawn after
+     * screens, on the top-right, right over the backpack's tray. While a
+     * mod screen is open they are parked out of the toast lists and put
+     * back when the screen closes, so the tutorial itself is not skipped.
+     * Toast lists are private; fields are found by type so both official
+     * (dev) and SRG (production) names work.
+     */
+    private static final List<Object> parkedToastInstances = new java.util.ArrayList<>();
+    private static final List<net.minecraft.client.gui.components.toasts.Toast> parkedQueuedToasts =
+            new java.util.ArrayList<>();
+
+    private static boolean modScreenOpen(Minecraft mc) {
+        return mc.screen instanceof BackpackScreen || mc.screen instanceof UpgradeScreen;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void parkTutorialToasts(Minecraft mc) {
+        try {
+            Object toasts = mc.getToasts();
+            for (java.lang.reflect.Field f : toasts.getClass().getDeclaredFields()) {
+                if (java.lang.reflect.Modifier.isStatic(f.getModifiers())) continue;
+                f.setAccessible(true);
+                Object v = f.get(toasts);
+                if (v instanceof List<?> list) {
+                    for (int i = list.size() - 1; i >= 0; i--) {
+                        Object inst = list.get(i);
+                        if (inst == null) continue;
+                        if (wrappedToast(inst) instanceof net.minecraft.client.gui.components.toasts.TutorialToast) {
+                            parkedToastInstances.add(inst);
+                            ((List<Object>) list).remove(i);
+                        }
+                    }
+                } else if (v instanceof java.util.Deque<?> q) {
+                    java.util.Iterator<?> it = q.iterator();
+                    while (it.hasNext()) {
+                        Object t = it.next();
+                        if (t instanceof net.minecraft.client.gui.components.toasts.TutorialToast tt) {
+                            parkedQueuedToasts.add(tt);
+                            it.remove();
+                        }
+                    }
+                }
+            }
+        } catch (Throwable t) {
+            // Cosmetic only: never break rendering over a toast.
+        }
+    }
+
+    private static Object wrappedToast(Object instance) throws IllegalAccessException {
+        for (java.lang.reflect.Field f : instance.getClass().getDeclaredFields()) {
+            if (net.minecraft.client.gui.components.toasts.Toast.class.isAssignableFrom(f.getType())) {
+                f.setAccessible(true);
+                return f.get(instance);
+            }
+        }
+        return null;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void restoreTutorialToasts(Minecraft mc) {
+        if (parkedToastInstances.isEmpty() && parkedQueuedToasts.isEmpty()) return;
+        try {
+            Object toasts = mc.getToasts();
+            for (java.lang.reflect.Field f : toasts.getClass().getDeclaredFields()) {
+                if (java.lang.reflect.Modifier.isStatic(f.getModifiers())) continue;
+                f.setAccessible(true);
+                Object v = f.get(toasts);
+                if (v instanceof List<?> list) {
+                    for (Object inst : parkedToastInstances)
+                        if (!list.contains(inst)) ((List<Object>) list).add(inst);
+                    parkedToastInstances.clear();
+                } else if (v instanceof java.util.Deque<?> q) {
+                    for (var t : parkedQueuedToasts)
+                        if (!q.contains(t)) ((java.util.Deque<Object>) q).addLast(t);
+                    parkedQueuedToasts.clear();
+                }
+            }
+        } catch (Throwable t) {
+            parkedToastInstances.clear();
+            parkedQueuedToasts.clear();
+        }
+    }
+
+    /** Runs after the screen is drawn and before toasts are drawn. */
+    @SubscribeEvent
+    public void onScreenRenderPost(ScreenEvent.Render.Post e) {
+        Minecraft mc = Minecraft.getInstance();
+        if (modScreenOpen(mc)) parkTutorialToasts(mc);
+    }
+
+    /** New tutorial toasts added while a mod screen is open wait too. */
+    @SubscribeEvent
+    public void onToastAdd(net.minecraftforge.client.event.ToastAddEvent e) {
+        Minecraft mc = Minecraft.getInstance();
+        if (modScreenOpen(mc)
+                && e.getToast() instanceof net.minecraft.client.gui.components.toasts.TutorialToast) {
+            parkedQueuedToasts.add(e.getToast());
+            e.setCanceled(true);
+        }
+    }
+
     @SubscribeEvent
     public void onClientTick(TickEvent.ClientTickEvent e) {
         Minecraft mc = Minecraft.getInstance();
+        if (e.phase == TickEvent.Phase.START && !modScreenOpen(mc)) restoreTutorialToasts(mc);
         if (mc.player == null) return;
         if (e.phase == TickEvent.Phase.START) {
             // F: pre-empt the vanilla main/offhand swap (no usable hotbar);
