@@ -25,13 +25,18 @@ class CoreTest {
         return out;
     }
 
-    @Test void starterBoardIs9x6With15UnlockedAndRoom() {
+    @Test void starterBoardIs9x6With9UnlockedLikeVideo() {
         BackpackData d = BackpackData.createStarter(42);
         assertEquals(9, d.width()); assertEquals(6, d.height());
-        assertEquals(15, d.unlockedCount());
-        assertEquals(15, d.capacity());
-        assertTrue(d.occupiedCells() <= 12, "occupied=" + d.occupiedCells());
-        assertTrue(d.unlockedCount() - d.occupiedCells() >= 3);
+        assertEquals(9, Core.START_UNLOCKED);
+        assertEquals(9, d.unlockedCount());
+        assertEquals(9, d.capacity());
+        // video opening board: centred 3x3 block, x 3..5, y 1..3
+        for (int y = 0; y < 6; y++)
+            for (int x = 0; x < 9; x++)
+                assertEquals(x >= 3 && x <= 5 && y >= 1 && y <= 3, d.isUnlocked(x, y),
+                        "cell " + x + "," + y);
+        assertEquals(9, d.occupiedCells(), "pickaxe T4 + axe L3 + sword 2 fill the 3x3");
         assertTrue(d.gridPieces().stream().anyMatch(p -> p.kind == PieceKind.SWORD));
         assertTrue(d.gridPieces().stream().anyMatch(p -> p.kind == PieceKind.AXE));
         assertTrue(d.gridPieces().stream().anyMatch(p -> p.kind == PieceKind.PICKAXE));
@@ -119,12 +124,20 @@ class CoreTest {
         Piece shovel = new Piece(999, PieceKind.SHOVEL); // dragged from pouch
         assertFalse(d.canPlace(shovel, 0, 0, 0), "top-left is locked");
         assertFalse(d.movePiece(shovel.id, 7, 4, 0), "bottom-right is locked");
-        // the 3 free starter cells form the shovel shape (rotation 2 at 5,2)
+        // 0.12.4: the video's 3x3 starter block is filled by the three
+        // tools, so the pouch shovel needs unlocked cells first.
         boolean fits = false;
         for (int r = 0; r < 4 && !fits; r++)
             for (int y = 0; y < 6 && !fits; y++)
                 for (int x = 0; x < 9 && !fits; x++) fits = d.canPlace(shovel, x, y, r);
-        assertTrue(fits, "shovel fits into the free starter cells");
+        assertFalse(fits, "no free cell in the full 3x3 starter block");
+        // right-hand 2-wide strip beside the block: room for the small-T shovel
+        for (int y = 1; y <= 3; y++)
+            for (int x = 6; x <= 7; x++) d.unlocked[y * 9 + x] = true;
+        for (int r = 0; r < 4 && !fits; r++)
+            for (int y = 0; y < 6 && !fits; y++)
+                for (int x = 0; x < 9 && !fits; x++) fits = d.canPlace(shovel, x, y, r);
+        assertTrue(fits, "shovel fits once neighbouring cells are unlocked");
     }
 
     @Test void loopSpeedPlus5AndPlus8Stack() {
@@ -316,16 +329,14 @@ class CoreTest {
     @Test void pouchIsRealEightSlotsAndFullLeavesRemainder() {
         BackpackData d = BackpackData.createStarter(1);
         assertEquals(8, Core.POUCH_SLOTS);
-        // starter uses 3 slots (shovel/coal/iron); 5 more fill all 8
+        // starter uses 5 slots (gear/bread + shovel/coal/iron); 3 more fill all 8
         assertEquals(0, d.pouchAdd("minecraft:cobblestone", 64, 64));
-        assertEquals(0, d.pouchAdd("minecraft:dirt", 64, 64));
         assertEquals(0, d.pouchAdd("minecraft:stone", 64, 64));
         assertEquals(0, d.pouchAdd("minecraft:sand", 64, 64));
-        assertEquals(0, d.pouchAdd("minecraft:gravel", 64, 64));
         assertEquals(10, d.pouchAdd("minecraft:apple", 10, 64));
         assertEquals(5, d.pouchAdd("minecraft:cobblestone", 5, 64));
         assertFalse(d.pouchCanFit("minecraft:apple", 1, 64));
-        assertTrue(d.pouchConsume("minecraft:dirt", 64));
+        assertTrue(d.pouchConsume("minecraft:stone", 64));
         assertTrue(d.pouchCanFit("minecraft:apple", 10, 64));
         assertEquals(0, d.pouchAdd("minecraft:apple", 10, 64));
     }
@@ -370,8 +381,10 @@ class CoreTest {
         BackpackData d = BackpackData.createStarter(1);
         Piece sword = d.gridPieces().stream().filter(p -> p.kind == PieceKind.SWORD).findFirst().orElseThrow();
         assertFalse(d.canPlace(sword, 3, 1, 0), "gear/axe occupy there");
-        assertTrue(d.canPlace(sword, 2, 1, 0), "its own cells");
-        assertTrue(d.canPlace(sword, 5, 3, 1), "horizontal in free bottom cells (5,3)(6,3)");
+        assertTrue(d.canPlace(sword, 5, 2, 0), "its own cells");
+        assertFalse(d.canPlace(sword, 5, 3, 1), "horizontal needs cells that start locked");
+        d.unlocked[3 * 9 + 6] = true;
+        assertTrue(d.canPlace(sword, 5, 3, 1), "horizontal once (6,3) is unlocked");
     }
 
     @Test void materialAndMirrorBonuses() {
@@ -675,18 +688,26 @@ class CoreTest {
                 assertTrue(cells.add(((long) (p.x + c[0]) << 32) | (p.y + c[1] & 0xffffffffL)),
                         "overlap at " + (p.x + c[0]) + "," + (p.y + c[1]));
         assertEquals(cells.size(), d.occupiedCells());
-        assertTrue(d.occupiedCells() <= 12, "occupied=" + d.occupiedCells());
-        assertTrue(d.unlockedCount() - d.occupiedCells() >= 3, "at least 3 free cells");
-        // gear sandwiched: a tool on BOTH its left and right
-        Piece gear = d.gridPieces().stream().filter(p -> p.kind == PieceKind.GEAR)
-                .findFirst().orElseThrow();
+        assertEquals(9, d.occupiedCells(), "occupied=" + d.occupiedCells());
+        // 0.12.4: the starter gear waits in the pouch (3x3 block is full).
+        assertTrue(d.gridPieces().stream().noneMatch(p -> p.kind == PieceKind.GEAR));
+        assertTrue(java.util.Arrays.stream(d.pouch)
+                .anyMatch(s2 -> s2.itemId.equals("puzzlebackpack:gear")));
+        assertTrue(java.util.Arrays.stream(d.pouch)
+                .anyMatch(s2 -> s2.itemId.equals("minecraft:bread") && s2.count == 2));
+        // Gear sandwiched between two tools still cuts the other tool.
+        d.pieces.clear();
+        java.util.Arrays.fill(d.unlocked, true);
+        Piece lt = new Piece(801, PieceKind.SWORD); lt.inGrid = true; lt.x = 2; lt.y = 1;
+        Piece gear = new Piece(802, PieceKind.GEAR); gear.inGrid = true; gear.x = 3; gear.y = 1;
+        Piece rt = new Piece(803, PieceKind.PICKAXE); rt.inGrid = true; rt.x = 4; rt.y = 1;
+        d.pieces.addAll(List.of(lt, gear, rt));
         var occ = d.occupancyMap();
         Piece left = occ.get(((long) (gear.x - 1) << 32) | (gear.y & 0xffffffffL));
         Piece right = occ.get(((long) (gear.x + 1) << 32) | (gear.y & 0xffffffffL));
         assertNotNull(left); assertTrue(left.isTool(), "tool left of gear");
         assertNotNull(right); assertTrue(right.isTool(), "tool right of gear");
         assertEquals(2, d.sideTools(gear).size());
-        // mutual cut actually fires from the starter layout
         right.cooldown = 100;
         d.onToolTriggered(left);
         assertEquals(60, right.cooldown, "gear cuts the other tool by 2s");
@@ -896,7 +917,12 @@ class CoreTest {
                 .mapToInt(c -> c.weight).sum());
         assertEquals(Rarity.EPIC, UpgradeCard.HOURGLASS.rarity);
         assertEquals(15, UpgradeCard.HOURGLASS.weight);
-        assertEquals(Rarity.COMMON, UpgradeCard.LOOP_SPEED.rarity);
+        assertEquals(Rarity.EPIC, UpgradeCard.LOOP_SPEED.rarity); // video: 熟能生巧 史诗
+        // 背包扩展 rarity varies in the video (优良 / 神话 by cells); with a
+        // fixed per-card rarity it keeps 0.12.3's 优良. 神话 stays defined.
+        assertEquals(Rarity.UNCOMMON, UpgradeCard.BACKPACK.rarity);
+        assertTrue(java.util.Arrays.asList(Rarity.values()).contains(Rarity.MYTHIC));
+        assertEquals(70, UpgradeCard.BACKPACK.weight);           // rarity is display only
         assertEquals(100, UpgradeCard.LOOP_SPEED.weight);
         assertEquals(Rarity.RARE, UpgradeCard.LOOP_SPEED_8.rarity);
         assertEquals(25, UpgradeCard.LOOP_SPEED_8.weight);
@@ -1062,7 +1088,10 @@ class CoreTest {
 
     @Test void swapAndTrayFailureBranchesRestoreState() {
         BackpackData d = BackpackData.createStarter(3);
-        Piece sword = d.pieces.get(0), gear = d.pieces.get(1);
+        Piece sword = d.pieces.stream().filter(p -> p.kind == PieceKind.SWORD).findFirst().orElseThrow();
+        Piece gear = new Piece(950, PieceKind.GEAR); // starter gear is in the pouch now
+        gear.inGrid = true; gear.x = 0; gear.y = 0;
+        d.pieces.add(gear);
         int sx = sword.x, sy = sword.y, gx = gear.x, gy = gear.y;
         assertFalse(d.swapPieces(sword.id, 0, sword.id)); // same piece
         assertFalse(d.swapPieces(sword.id, 0, 99999)); // missing target
@@ -1127,7 +1156,8 @@ class CoreTest {
         assertEquals(2, d.trayPuzzleCells());
         d.killingStacks = 99; assertEquals(5.0f, d.killHealAmount(), 1e-6);
         d.killingStacks = -3; assertEquals(0.0f, d.killHealAmount(), 1e-6);
-        Piece tool = d.pieces.get(0); tool.durability = 10; tool.maxDurability = 59;
+        Piece tool = d.pieces.stream().filter(Piece::isTool).findFirst().orElseThrow();
+        tool.durability = 10; tool.maxDurability = 59;
         d.frugalPercent = 80;
         assertFalse(d.useDurability(tool, 79)); // frugal saves
         assertEquals(10, tool.durability);
@@ -1136,7 +1166,8 @@ class CoreTest {
         tool.durability = 0;
         assertFalse(d.useDurability(tool, 99)); // broken: no negative
         assertFalse(d.useDurability(null, 99));
-        assertFalse(d.useDurability(d.pieces.get(1), 99)); // gear is not a tool
+        Piece gearPiece = new Piece(951, PieceKind.GEAR); d.pieces.add(gearPiece);
+        assertFalse(d.useDurability(gearPiece, 99)); // gear is not a tool
     }
 
     // --- 0.9.0: puzzle shapes, bigger expansion, bonus materials ---
